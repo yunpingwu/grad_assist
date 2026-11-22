@@ -3,6 +3,8 @@
 > 状态: 设计中(未实现) · 日期: 2026-09-04（v0.1）
 > 目标: 新增 Spring Boot 业务网关，承接**用户账号（邮箱+密码）、模型配置与 api\_key 加密存储**，并将前端 AI 请求以 **SSE 流式透传**到下沉后的 Python AI 服务。Python FastAPI 不再对外暴露，仅接受本网关注入的内部身份与已解析模型配置。
 
+> 2026-11-01 补充：Python 侧当前已落地 PG 用户表 + 浏览器服务端 session（无 JWT/Bearer）；本文档描述的 JWT 属于**未来 Java 网关的内部令牌设计**，不是现状。网关落地后二选一（网关签发/验签，或网关校验后注入内部身份），不要让 Python 与网关同时维护两套浏览器登录态。本文档的账号/模型配置设计仍是最终方向。
+
 ***
 
 ## 1. 背景与决策
@@ -155,7 +157,7 @@ public class StudyProxy {
                 return pyClient.post()
                     .uri("/study/chat")
                     .header("X-Internal-Token", INTERNAL_TOKEN)  // 内部信任
-                    .header("X-User-Id", userId)
+                    .header("X-Authenticated-User", userId)      // 仅内网网关写，客户端不可伪造
                     .bodyValue(toPythonBody(body, cfg))
                     .retrieve()
                     .onStatus(HttpStatusCode::isError, resp -> Mono.empty()) // 非2xx也透传 body
@@ -242,8 +244,8 @@ WebClient pyClient = WebClient.builder()
 
 ## 9. 落地要点与遗留
 
-1. Python 侧改造点：`get_user_id` 依赖由 `X-User-Id 头` 改为「`X-Internal-Token` 校验 + 内部 `X-User-Id`」；`/study/chat` 的 `model/base_url/api_key` 改为由网关注入。
+1. Python 侧改造点：`get_user_id` 依赖由可伪造的客户端头改为「`X-Internal-Token` 校验 + 网关写入的内部认证用户头」；`/study/chat` 的 `model/base_url/api_key` 改为由网关注入。
 2. 前端侧：移除 `utils/models.ts` 中 api\_key 明文；模型列表改走 `GET /api/models`（脱敏）；登录页 + token 存储 + 请求头 `Authorization`。
 3. PostgreSQL 会话迁移：`study` schema 的 thread 从匿名 `user_id` 迁移绑定到账号 `users.id`（老匿名数据一次性归属策略待定）。
-4. 密码找回/改密、refresh token、多端会话管理等作为后续扩展，不在 v0.1 范围。
+4. 密码找回/改密、多端会话管理等作为后续扩展，不在 v0.1 范围；浏览器 session 已在 Python 过渡层实现（HttpOnly cookie + CSRF），网关落地后由网关或 BFF 接管。
 

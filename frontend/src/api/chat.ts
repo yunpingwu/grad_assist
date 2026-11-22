@@ -6,8 +6,7 @@
    ============================================================ */
 
 import type { HistoryMessage, ModelConfig, SessionInfo } from './types'
-import { API_BASE_URL, http } from './http'
-import { authHeaders } from '../utils/user'
+import { API_BASE_URL, fetchWithSession, http } from './http'
 
 /** 澄清问题的建议选项：label 展示给用户，method 为选中后回灌模型的解决方法正文 */
 export interface ClarifyOption {
@@ -141,9 +140,9 @@ export async function streamChat(
   clarifyAnswers?: ClarifyAnswer[],
   deep?: boolean,
 ): Promise<void> {
-  const resp = await fetch(`${API_BASE_URL}/study/chat`, {
+  const resp = await fetchWithSession(`${API_BASE_URL}/study/chat`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       textbook_name: textbookName,
       query,

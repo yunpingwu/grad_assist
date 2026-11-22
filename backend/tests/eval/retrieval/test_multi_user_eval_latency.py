@@ -24,6 +24,8 @@ def _args() -> argparse.Namespace:
         dataset_root=Path("data/eval_test"),
         seed=1,
         shuffle=False,
+        email="eval@example.com",
+        password="password-123",
     )
 
 
@@ -139,6 +141,12 @@ def test_latency_summary_reports_service_queue_and_first_token_percentiles() -> 
 def test_run_payload_reports_wall_clock_and_latency_summary(monkeypatch) -> None:
     """整体运行给出真实墙钟与延迟汇总，避免再用「客户端耗时总和/并发」推算总时长。"""
     async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/auth/login":
+            return httpx.Response(
+                200,
+                json={"user": {"id": 1, "email": "eval@example.com"}, "csrf_token": "csrf", "expires_in": 3600},
+            )
+
         async def body():
             await asyncio.sleep(0.01)
             yield _sse({"type": "token", "content": "答案"})

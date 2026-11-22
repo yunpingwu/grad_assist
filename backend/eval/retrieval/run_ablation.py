@@ -10,9 +10,9 @@ import json
 import sys
 from pathlib import Path
 
-from app.core import logger
-from app.ml.embedding import agenerate_embeddings
-from app.ml.reranker import compute_rerank_scores
+from app.engine.core import logger
+from app.engine.ml.embedding import agenerate_embeddings
+from app.engine.ml.reranker import compute_rerank_scores
 from eval.retrieval.channels import run_deep, run_dense, run_hybrid, run_hyde_rrf, run_sparse
 from eval.retrieval.dataset import gold_chunk_ids, load_dataset
 from eval.retrieval.metrics import compute_metrics

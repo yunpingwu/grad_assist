@@ -1,6 +1,8 @@
 """多会话对话探针：按问题集跑多轮对话，汇总缓存命中、压缩事件与输入峰值。
 
 服务需已启动；想看压缩事件需用小窗口启动服务（触发线 = 窗口 × 50%）。
+认证走真实浏览器登录链路：``--email/--password``（``EVAL_EMAIL``/``EVAL_PASSWORD``）
+登录后由 httpx cookie jar 携带 session，写请求自动带 CSRF；旧匿名身份头已删除。
 """
 
 from __future__ import annotations
@@ -17,7 +19,8 @@ from typing import Any
 
 import httpx
 
-from app.core import logger
+from app.engine.core import logger
+from eval.retrieval.http_auth import login_session
 
 ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT_DIR = Path(__file__).resolve().parent
@@ -76,7 +79,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="按问题集跑多轮对话，汇总缓存命中与上下文治理读数")
     parser.add_argument("--url", default="http://127.0.0.1:8000/study/chat")
     parser.add_argument("--base", default="http://127.0.0.1:8000", help="用于 /list 解析教材全名")
-    parser.add_argument("--user", default="chatprobe", help="X-User-Id（隔离用）")
+    parser.add_argument("--email", default="", help="探针账号邮箱；缺省读 EVAL_EMAIL")
+    parser.add_argument("--password", default="", help="探针账号密码；缺省读 EVAL_PASSWORD")
     parser.add_argument("--questions", type=Path, default=_DEFAULT_QUESTIONS, help="问题集 JSON 路径")
     parser.add_argument("--only", default=None, help="只跑这几段：序号或名字子串，逗号分隔（如 1,3 或 图）")
     parser.add_argument("--turns", type=int, default=0, help="每段只跑前 N 轮；0 表示跑满")
@@ -128,7 +132,9 @@ async def _send_turn(client: httpx.AsyncClient, args: argparse.Namespace, payloa
     out: dict[str, Any] = {"status": "no_done", "request_id": None, "tools": 0, "first_token_ms": None,
                            "answer_chars": 0, "questions": [], "error": None}
     t0 = time.perf_counter()
-    async with client.stream("POST", args.url, json=payload, headers={"X-User-Id": args.user}) as response:
+    async with client.stream(
+        "POST", args.url, json=payload, headers={"X-CSRF-Token": args.csrf_token}
+    ) as response:
         response.raise_for_status()
         async for line in response.aiter_lines():
             if not line.startswith("data:"):
@@ -435,6 +441,7 @@ async def main() -> None:
     named_stats: list[tuple[int, str, dict[str, Any]]] = []
     try:
         async with build_client(args.timeout) as client:
+            args.csrf_token = await login_session(client, args.url, args)
             for index, conv in conversations:
                 try:
                     textbook = await _resolve_textbook(client, args.base, conv["textbook"])

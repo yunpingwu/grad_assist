@@ -26,6 +26,9 @@ dependencies = [
     "pydantic-settings>=2.15.0",
     "httpx>=0.28.1",
     "cachetools>=7.1.6",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "email-validator>=2.2.0",
+    "bcrypt>=4.2.0",
 ]
 
 [dependency-groups]
@@ -55,7 +58,7 @@ select = ["E", "F", "W", "I", "UP", "B"]
 
 # FastAPI 的 File(...)/Field(...) 作为默认参数是框架惯用法，非 bug，仅对 API 路由忽略
 [tool.ruff.lint.per-file-ignores]
-"app/api/*.py" = ["B008"]
+"app/web/api/*.py" = ["B008"]
 
 [tool.uv.sources]
 torch = [

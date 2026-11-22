@@ -1,4 +1,8 @@
-"""多用户并发、多轮会话评测：支持扁平题集与 ``conversations`` 对话集。"""
+"""多用户并发、多轮会话评测：支持扁平题集与 ``conversations`` 对话集。
+
+每个虚拟用户使用独立 httpx client / cookie jar 登录同一账号，因此 session 与 CSRF
+互不覆盖；如需真实多账号隔离，需再给每个虚拟用户配置独立账号，脚本不自动建号。
+"""
 
 from __future__ import annotations
 
@@ -16,6 +20,7 @@ from typing import Any
 import httpx
 
 from eval.retrieval.dataset import load_dataset
+from eval.retrieval.http_auth import login_session
 from eval.retrieval.metrics import aggregate_metrics, compute_metrics
 
 
@@ -33,7 +38,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=20260918, help="随机打乱种子；不传 --shuffle 时仅用于结果元数据")
     parser.add_argument("--shuffle", action=argparse.BooleanOptionalAction, default=False, help="是否在分配用户前打乱每本教材题目")
     parser.add_argument("--output", type=Path, default=None, help="结果 JSON 路径")
-    parser.add_argument("--user-prefix", default="multi-eval", help="X-User-Id 前缀")
+    parser.add_argument("--user-prefix", default="multi-eval", help="报告里的虚拟用户前缀")
+    parser.add_argument("--email", default="", help="评测账号邮箱；缺省读 EVAL_EMAIL")
+    parser.add_argument("--password", default="", help="评测账号密码；缺省读 EVAL_PASSWORD")
     args = parser.parse_args(argv)
     if args.users_per_book < 1:
         parser.error("--users-per-book 必须大于 0")
@@ -174,11 +181,16 @@ async def _request_turn(
                 async with semaphore:
                     if t_send is None:
                         t_send = time.perf_counter()
+                    headers = (
+                        {"X-CSRF-Token": session["csrf_token"]}
+                        if session.get("csrf_token")
+                        else {}
+                    )
                     async with client.stream(
                         "POST",
                         args.url,
                         json=payload,
-                        headers={"X-User-Id": session["user_id"]},
+                        headers=headers,
                     ) as response:
                         if response.status_code in retry_statuses and attempt < args.request_retries:
                             await response.aread()
@@ -312,11 +324,28 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
     sessions = _build_user_sessions(args)
     timeout = httpx.Timeout(args.timeout, connect=min(args.timeout, 30.0))
     semaphore = asyncio.Semaphore(args.concurrency)
-    # 本机评测必须直连，避免系统代理将 127.0.0.1 请求转发后产生 502。
-    async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+    # cookie jar 是 client 级别的：每个虚拟用户一个 client，避免并发登录互相覆盖 session
+    clients: dict[str, httpx.AsyncClient] = {}
+    try:
+        for user_id in sorted({session["user_id"] for session in sessions}):
+            # 本机评测必须直连，避免系统代理将 127.0.0.1 请求转发后产生 502。
+            client = httpx.AsyncClient(timeout=timeout, trust_env=False)
+            csrf_token = await login_session(client, args.url, args)
+            clients[user_id] = client
+            for session in sessions:
+                if session["user_id"] == user_id:
+                    session["csrf_token"] = csrf_token
+
         session_rows = await asyncio.gather(
-            *(_run_session(client, semaphore, args, session) for session in sessions)
+            *(
+                _run_session(clients[session["user_id"]], semaphore, args, session)
+                for session in sessions
+            )
         )
+    finally:
+        for client in clients.values():
+            await client.aclose()
+
     rows = [row for group in session_rows for row in group]
     metric_rows = [
         {"query_id": row["query_id"], **row["retrieval_metrics"]}

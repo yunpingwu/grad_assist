@@ -1,7 +1,7 @@
 # 测试本地pytorch是否可用（gpu）
 import torch
 
-from app.core import logger
+from app.engine.core import logger
 
 if __name__ == "__main__":
     try:

@@ -15,8 +15,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from app.intent.detector import detect_intent
-from app.ml import agenerate_embeddings
+from app.engine.intent.detector import detect_intent
+from app.engine.ml import agenerate_embeddings
 from eval.intent.metrics import evaluate, is_correct
 
 _ROOT = Path(__file__).resolve().parents[2]

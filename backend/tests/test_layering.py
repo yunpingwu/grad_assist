@@ -1,33 +1,55 @@
-"""分层约束：用 AST 扫 import，钉住能力层 / 流水线层 / 接口层的依赖方向。
+"""分层约束：用 AST 扫 import，钉住 Web / Agent 运行时内部的依赖方向。
 
-``app/`` 内只拦跨包 import；``eval/`` 是独立的离线评测包，只允许依赖能力层与 infra，
-不得反向 import 运行时编排。``config`` / ``core`` / ``trace`` 是横切包，任何层都可依赖。
-包内互相引用（如 ``eval.rag.rag`` 之间）不受限制。
+``app/engine`` 既是问答流水线（包根模块与 tools），也是运行时子包（config/core/
+infra/ingestion/intent/ml/prompts/retrieval/trace）的父包。判定规则：
+
+- ``app.engine.<layer>`` 且第三段属于已知子包 → 该子包层；
+- 其余 ``app.engine.*``（graph/tools/state 等）→ pipeline。
+
+``app/web`` 是组合根，可以依赖所有层；但 ``web/api`` 只能经 ``web/services``，
+不得直接 import 任何 ``app.engine``。``eval/`` 只允许依赖能力层与 infra。
 """
 
 from __future__ import annotations
 
 import ast
+from collections.abc import Iterable
 from pathlib import Path
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 APP_ROOT = BACKEND_ROOT / "app"
+ENGINE_ROOT = APP_ROOT / "engine"
 EVAL_ROOT = BACKEND_ROOT / "eval"
 
-# app/ 左侧包不得 import 右侧包：能力层不依赖流水线，流水线之间互不依赖，接口层只经服务层
-FORBIDDEN = {
-    "retrieval": {"agent", "ingestion", "services", "api"},
-    "intent": {"agent", "ingestion", "services", "api"},
-    "agent": {"ingestion", "services", "api"},
-    "ingestion": {"agent", "services", "api"},
-    "services": {"api"},
-    "api": {"agent", "ingestion"},
-    "infra": {"retrieval", "intent", "agent", "ingestion", "services", "api"},
-    "ml": {"retrieval", "intent", "agent", "ingestion", "services", "api"},
+ENGINE_LAYERS = {
+    "config",
+    "core",
+    "infra",
+    "ingestion",
+    "intent",
+    "ml",
+    "prompts",
+    "retrieval",
+    "trace",
 }
 
-# eval/ 只读能力层与 infra，不得 import 任何运行时编排包
-EVAL_FORBIDDEN = {"agent", "ingestion", "services", "api"}
+# app/engine 内：各层不得 import 的层；config/core/trace/prompts 是横切层，不限制
+FORBIDDEN = {
+    "pipeline": {"ingestion", "web"},
+    "retrieval": {"pipeline", "ingestion", "web"},
+    "intent": {"pipeline", "ingestion", "web"},
+    "ingestion": {"pipeline", "web"},
+    "infra": {"pipeline", "retrieval", "intent", "ingestion", "web"},
+    "ml": {"pipeline", "retrieval", "intent", "ingestion", "web"},
+}
+
+# web 内部分层：api → services → repo → models；下层不得反向 import 上层
+WEB_SUBLAYER_FORBIDDEN = {
+    "services": {"app.web.api"},
+    "repo": {"app.web.api", "app.web.services"},
+    "models": {"app.web.api", "app.web.services", "app.web.repo"},
+    "schemas": {"app.web.api", "app.web.services", "app.web.repo"},
+}
 
 
 def _imported_modules(path: Path) -> set[str]:
@@ -42,30 +64,76 @@ def _imported_modules(path: Path) -> set[str]:
     return {m for m in modules if m.startswith("app.")}
 
 
-def _collect_violations(root: Path, package: str, forbidden: set[str]) -> list[str]:
-    package_dir = root / package
-    if not package_dir.is_dir():
-        return []
+def _engine_layer(module: str) -> str | None:
+    """把 ``app.engine.*`` 模块映射到运行时层；非 engine 模块返回 None。"""
+    parts = module.split(".")
+    if len(parts) < 3 or parts[0] != "app" or parts[1] != "engine":
+        return None
+    return parts[2] if parts[2] in ENGINE_LAYERS else "pipeline"
+
+
+def _iter_engine_files(package: str) -> Iterable[Path]:
+    if package == "pipeline":
+        yield from (ENGINE_ROOT.glob("*.py"))
+        yield from (ENGINE_ROOT / "tools").rglob("*.py")
+        return
+    yield from (ENGINE_ROOT / package).rglob("*.py")
+
+
+def _collect_engine_violations(package: str, forbidden: set[str]) -> list[str]:
     violations: list[str] = []
-    for path in package_dir.rglob("*.py"):
+    for path in _iter_engine_files(package):
         if "__pycache__" in path.parts:
             continue
         for module in _imported_modules(path):
-            target = module.split(".")[1]
-            if target in forbidden:
+            if _engine_layer(module) in forbidden:
                 violations.append(f"{path.relative_to(BACKEND_ROOT)}: {package} -> {module}")
     return violations
 
 
-def test_app_packages_follow_layer_direction() -> None:
+def test_engine_layers_follow_direction() -> None:
     violations: list[str] = []
     for package, forbidden in FORBIDDEN.items():
-        violations += _collect_violations(APP_ROOT, package, forbidden)
+        violations += _collect_engine_violations(package, forbidden)
 
-    assert not violations, "跨层 import 违反依赖方向：\n" + "\n".join(violations)
+    assert not violations, "Engine 运行时跨层 import 违反依赖方向：\n" + "\n".join(violations)
+
+
+def test_web_api_does_not_import_engine_runtime() -> None:
+    violations: list[str] = []
+    for path in (APP_ROOT / "web" / "api").rglob("*.py"):
+        if "__pycache__" in path.parts:
+            continue
+        for module in _imported_modules(path):
+            if module.startswith("app.engine"):
+                violations.append(f"{path.relative_to(BACKEND_ROOT)}: api -> {module}")
+
+    assert not violations, "web/api 绕过 services 直接依赖 Engine 运行时：\n" + "\n".join(violations)
+
+
+def test_web_sublayers_follow_direction() -> None:
+    violations: list[str] = []
+    for package, forbidden_prefixes in WEB_SUBLAYER_FORBIDDEN.items():
+        for path in (APP_ROOT / "web" / package).rglob("*.py"):
+            if "__pycache__" in path.parts:
+                continue
+            for module in _imported_modules(path):
+                if any(
+                    module == prefix or module.startswith(prefix + ".")
+                    for prefix in forbidden_prefixes
+                ):
+                    violations.append(f"{path.relative_to(BACKEND_ROOT)}: {package} -> {module}")
+
+    assert not violations, "web 内部分层反向依赖：\n" + "\n".join(violations)
 
 
 def test_eval_does_not_import_runtime_pipelines() -> None:
-    violations = _collect_violations(EVAL_ROOT, ".", EVAL_FORBIDDEN)
+    violations: list[str] = []
+    for path in EVAL_ROOT.rglob("*.py"):
+        if "__pycache__" in path.parts:
+            continue
+        for module in _imported_modules(path):
+            if module.startswith("app.web") or _engine_layer(module) in {"pipeline", "ingestion"}:
+                violations.append(f"{path.relative_to(BACKEND_ROOT)}: eval -> {module}")
 
     assert not violations, "eval 反向依赖运行时编排：\n" + "\n".join(violations)

@@ -15,18 +15,18 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from app.config import llm_config, rerank_config
-from app.core import logger
-from app.core.load_prompt import load_prompt
-from app.core.safety import wrap_untrusted
-from app.infra import llm as llm_facade
-from app.infra import milvus_client
-from app.ml.embedding import agenerate_embeddings
-from app.retrieval.dense import search_by_vectors
-from app.retrieval.fusion import rrf_merge
-from app.retrieval.hyde import hyde_doc_generate
-from app.retrieval.rerank import arerank_chunks_weighted
-from app.retrieval.store import get_collection_by_name, hybrid_search
+from app.engine.config import llm_config, rerank_config
+from app.engine.core import logger
+from app.engine.core.load_prompt import load_prompt
+from app.engine.core.safety import wrap_untrusted
+from app.engine.infra import llm as llm_facade
+from app.engine.infra import milvus_client
+from app.engine.ml.embedding import agenerate_embeddings
+from app.engine.retrieval.dense import search_by_vectors
+from app.engine.retrieval.fusion import rrf_merge
+from app.engine.retrieval.hyde import hyde_doc_generate
+from app.engine.retrieval.rerank import arerank_chunks_weighted
+from app.engine.retrieval.store import get_collection_by_name, hybrid_search
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 DATASETS_DIR = PACKAGE_DIR / "datasets"

@@ -15,8 +15,7 @@ import type {
   TocEventData,
   UploadResult,
 } from './types'
-import { API_BASE_URL, http } from './http'
-import { authHeaders } from '../utils/user'
+import { API_BASE_URL, fetchWithSession, http } from './http'
 
 /** 解析任务 SSE 事件回调 */
 export interface ResolveHandlers {
@@ -105,7 +104,7 @@ export async function resolveTextbooks(
   if (options.taskId) params.set('task_id', options.taskId)
   if (textbookPath) params.set('textbook_path', textbookPath)
 
-  const headers: Record<string, string> = { ...authHeaders() }
+  const headers: Record<string, string> = {}
   let body: string | undefined
   if (options.offsets) {
     body = JSON.stringify(options.offsets)
@@ -113,7 +112,7 @@ export async function resolveTextbooks(
   }
 
   const qs = params.toString()
-  const resp = await fetch(`${API_BASE_URL}/resolve${qs ? `?${qs}` : ''}`, {
+  const resp = await fetchWithSession(`${API_BASE_URL}/resolve${qs ? `?${qs}` : ''}`, {
     method: 'POST',
     headers,
     body,

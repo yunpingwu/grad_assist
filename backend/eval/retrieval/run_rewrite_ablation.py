@@ -12,7 +12,7 @@ import statistics as st
 from collections import defaultdict
 from pathlib import Path
 
-from app.ml.embedding import agenerate_embeddings
+from app.engine.ml.embedding import agenerate_embeddings
 from eval.retrieval.channels import run_fast
 from eval.retrieval.dataset import gold_chunk_ids
 from eval.retrieval.metrics import compute_metrics

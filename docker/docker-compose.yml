@@ -122,6 +122,8 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-grad_assist}
     volumes:
       - ${DATA_ROOT:-./data}/postgres:/var/lib/postgresql/data
+      # 只在数据目录首次初始化时执行；已有库请手工 psql -f sql/init.sql
+      - ../sql/init.sql:/docker-entrypoint-initdb.d/10-auth.sql:ro
     ports:
       - "5432:5432"
     networks:

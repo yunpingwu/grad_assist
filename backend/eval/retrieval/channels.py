@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import time
 
-from app.config import rerank_config
-from app.core import logger
-from app.ml.embedding import agenerate_embeddings
-from app.retrieval.dense import search_by_query
-from app.retrieval.fusion import rrf_merge
-from app.retrieval.hyde import hyde_doc_generate, hyde_doc_search
-from app.retrieval.rerank import arerank_chunks_weighted
-from app.retrieval.store import (
+from app.engine.config import rerank_config
+from app.engine.core import logger
+from app.engine.ml.embedding import agenerate_embeddings
+from app.engine.retrieval.dense import search_by_query
+from app.engine.retrieval.fusion import rrf_merge
+from app.engine.retrieval.hyde import hyde_doc_generate, hyde_doc_search
+from app.engine.retrieval.rerank import arerank_chunks_weighted
+from app.engine.retrieval.store import (
     dense_search,
     escape_expr_value,
     get_collection_by_name,

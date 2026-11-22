@@ -69,7 +69,11 @@ cd backend
 uv sync
 cp .env.example .env   # 填 LLM API Key、MinerU Key；POSTGRES_URI 与 compose 默认值保持一致
 
+# 首次启动前初始化 auth schema（已有库可跳过；脚本幂等）
+docker exec -i postgres-db psql -U postgres -d grad_assist < ../sql/init.sql
+
 # 3. 启动后端（启动时初始化 checkpoint 表并预热 BGE-M3 / Reranker）
+# 必须在 backend 目录用 -m；直接 python app/main.py 会找不到 app 包
 uv run python -m app.main   # http://localhost:8000, 交互式文档见 /docs
 
 # 4. 前端：另开终端
@@ -119,6 +123,7 @@ uv run python -m eval.retrieval.run_ablation
 uv run python -m eval.retrieval.run_rewrite_ablation
 
 # 多用户多轮会话评测：50 会话 × 200 轮，含延迟/token/检索触发率统计
+# 需要真实账号：export EVAL_EMAIL=... EVAL_PASSWORD=...
 uv run python -m eval.retrieval.run_multi_user_eval
 ```
 
@@ -129,21 +134,21 @@ uv run python -m eval.retrieval.run_multi_user_eval
 ```
 backend/
 ├── app/              # FastAPI + LangGraph 后端
-│   ├── main.py       # 应用装配、生命周期与 uvicorn 启动入口
-│   ├── api/          # HTTP 适配：router.py 汇总路由，routes/ 只做参数与响应
-│   ├── services/     # 应用编排：SSE 流式、HITL 续跑、会话/文件查询
-│   ├── agent/  # 问答 Agent：graph 装配、工具、middleware、护栏
-│   ├── retrieval/    # 检索能力：向量召回、HyDE、RRF、精排、Milvus 教材存储
-│   ├── intent/       # 意图识别能力：三档漏斗与结果实体
-│   ├── ingestion/ # 教材摄入流水线：解析、富化、切分入库
-│   ├── eval/         # 离线评测：数据集、指标、消融实验
-│   ├── prompts/      # 按意图动态加载的 system prompt
-│   ├── infra/      # Milvus / PostgreSQL / MinIO 适配
-│   ├── ml/           # BGE-M3 / Reranker 模型加载与动态攒批
-│   ├── core/         # 横切基础件：日志、提示词加载、安全边界、消息标记
-│   └── trace/        # 请求级观测
+│   ├── main.py       # 进程唯一入口与 FastAPI 装配（cd backend && uv run python -m app.main）
+│   ├── web/          # Web 分层：api / services / repo / models / schemas / core
+│   └── engine/       # 业务运行时
+│       ├── graph.py / middleware.py / tools/   # 问答 Agent 流水线
+│       ├── retrieval/    # 检索能力：向量召回、HyDE、RRF、精排、Milvus 教材存储
+│       ├── intent/       # 意图识别能力：三档漏斗与结果实体
+│       ├── ingestion/    # 教材摄入流水线：解析、富化、切分入库
+│       ├── prompts/      # 按意图动态加载的 system prompt
+│       ├── infra/        # Milvus / PostgreSQL / MinIO / LLM 适配
+│       ├── ml/           # BGE-M3 / Reranker 模型加载与动态攒批
+│       ├── core/         # 横切基础件：日志、提示词加载、安全边界、消息标记
+│       └── trace/        # 请求级观测
+├── eval/             # 离线评测：数据集、指标、消融实验
 ├── tools/            # 开发期探针（chat_probe 等，不参与服务进程）
-├── tests/            # pytest 单测（默认排除 integration 标记的端到端测试）
+├── tests/            # pytest 单测（engine/ 镜像运行时包，web/ 镜像 Web 层）
 ├── data/             # 评测集与结果（不入库）
 ├── textbooks/        # 教材 PDF 与解析产物（不入库）
 ├── study/            # 助手产物（不入库）

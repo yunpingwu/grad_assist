@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 
 from eval.retrieval.dataset import DEFAULT_DATASET_PATH, load_dataset
+from eval.retrieval.http_auth import login_session
 from eval.retrieval.metrics import aggregate_metrics, compute_metrics
 
 _CONSOLE_LOCK: asyncio.Lock | None = None
@@ -44,7 +45,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--request-retries", type=int, default=3, help="临时 HTTP 错误重试次数，默认 3")
     parser.add_argument("--limit", type=int, default=0, help="只跑前 N 题；0 表示全部")
     parser.add_argument("--output", type=Path, default=None, help="结果 JSON 路径，默认写入评测集目录")
-    parser.add_argument("--user-id", default="agent-eval", help="X-User-Id 请求头")
+    parser.add_argument("--email", default="", help="评测账号邮箱；缺省读 EVAL_EMAIL")
+    parser.add_argument("--password", default="", help="评测账号密码；缺省读 EVAL_PASSWORD")
     parser.add_argument(
         "--interactive-clarify",
         action=argparse.BooleanOptionalAction,
@@ -128,7 +130,7 @@ async def _request_leg(
     semaphore: asyncio.Semaphore,
     url: str,
     payload: dict[str, Any],
-    user_id: str,
+    csrf_token: str,
     request_retries: int = 3,
 ) -> dict[str, Any]:
     """请求一段 SSE（初次提问或一次澄清续跑）。"""
@@ -142,7 +144,9 @@ async def _request_leg(
     for attempt in range(request_retries + 1):
         try:
             async with semaphore:
-                async with client.stream("POST", url, json=payload, headers={"X-User-Id": user_id}) as response:
+                async with client.stream(
+                    "POST", url, json=payload, headers={"X-CSRF-Token": csrf_token}
+                ) as response:
                     if response.status_code in retry_statuses and attempt < request_retries:
                         await response.aread()
                         delay = min(2**attempt, 10)
@@ -199,7 +203,7 @@ async def _run_one(
     url: str,
     textbook: str,
     question: dict[str, Any],
-    user_id: str,
+    csrf_token: str,
     interactive_clarify: bool = True,
     max_clarify_rounds: int = 3,
     request_retries: int = 3,
@@ -225,7 +229,9 @@ async def _run_one(
 
     try:
         for _ in range(max_clarify_rounds + 1):
-            leg = await _request_leg(client, semaphore, url, payload, user_id, request_retries)
+            leg = await _request_leg(
+                client, semaphore, url, payload, csrf_token, request_retries
+            )
             for name in leg["tool_names"]:
                 if name not in result["tool_names"]:
                     result["tool_names"].append(name)
@@ -278,6 +284,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
     # trust_env=False：本机启用了系统代理(127.0.0.1:7892)，默认 trust_env=True 会把
     # 对 127.0.0.1:8000 的请求也转发给代理，导致 502 Bad Gateway；本地评测必须直连。
     async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+        csrf_token = await login_session(client, args.url, args)
         tasks = [
             _run_one(
                 client,
@@ -285,7 +292,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                 args.url,
                 data["textbook"],
                 question,
-                args.user_id,
+                csrf_token,
                 interactive_clarify=args.interactive_clarify,
                 max_clarify_rounds=args.max_clarify_rounds,
                 request_retries=args.request_retries,

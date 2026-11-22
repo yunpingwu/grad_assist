@@ -11,7 +11,7 @@ import json
 import sys
 from typing import Any
 
-from app.intent.detector import (
+from app.engine.intent.detector import (
     _EMBED_LOW,
     INTENT_EXAMPLES,
     INTENT_ORDER,
@@ -21,7 +21,7 @@ from app.intent.detector import (
     _pool_scores,
     logger,
 )
-from app.ml import agenerate_embeddings
+from app.engine.ml import agenerate_embeddings
 from eval.intent.metrics import abstention_rate, accuracy, is_correct
 from eval.intent.run_eval import _parse_args as _eval_args
 from eval.intent.run_eval import build_cases, filter_cases

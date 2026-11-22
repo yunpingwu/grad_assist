@@ -109,7 +109,7 @@
 
 这一条推翻了本方案早先的一个假设，单列出来：
 
-- collections 指标**只接受现代 `InstructorLLM`**。传别的（包括 `LangchainLLMWrapper`）构造时就 `ValueError: Collections metrics only support modern InstructorLLM. Found: … Use: llm_factory('gpt-4o-mini', client=openai_client)`。所以**不能**复用 `app/infra/llm/llm.py` 的 `get_llm_client`，得另起一条构造路径。
+- collections 指标**只接受现代 `InstructorLLM`**。传别的（包括 `LangchainLLMWrapper`）构造时就 `ValueError: Collections metrics only support modern InstructorLLM. Found: … Use: llm_factory('gpt-4o-mini', client=openai_client)`。所以**不能**复用 `app/engine/infra/llm/llm.py` 的 `get_llm_client`，得另起一条构造路径。
 - `llm_factory(model, client=...)` 的 **`client` 是必填**（`ValueError: llm_factory() requires a client instance. Text-only mode has been removed.`）。
 - **必须是 async client**：四个指标的 `ascore` 都只调 `llm.agenerate`，而 Agenerate 在同步 client 下直接 `TypeError`。所以用 `AsyncOpenAI`。
 - 供应商走 OpenAI 兼容端点即可：`AsyncOpenAI(base_url=llm_config.base_url, api_key=llm_config.api_key)` + `llm_factory(model, client=client)`（provider 默认走 `openai`）。百炼与 DeepSeek 都是兼容端点，**但这条组合只做到"机制上成立"，未实测**——接的时候先拿一条样本打通。
@@ -274,11 +274,11 @@ rag_eval/                     # 独立项目脚手架
 
 | 官方 | 我们的落点 | 理由 |
 | --- | --- | --- |
-| `rag.py`（被测应用） | `eval/rag/rag.py` | 应用是现成的 `app/agent/`，这里只能做**适配层**：把 8 个检索配置收敛成**一个函数**（`retrieve(question, textbook, config) → RetrievalResult`）。配置从"架构"降级为"参数" |
+| `rag.py`（被测应用） | `eval/rag/rag.py` | 应用是现成的 `app/engine/`，这里只能做**适配层**：把 8 个检索配置收敛成**一个函数**（`retrieve(question, textbook, config) → RetrievalResult`）。配置从"架构"降级为"参数" |
 | `evals.py`（评测工作流） | `eval/rag/evals.py` | 装配指标 → 采集 → 评估 → 落 experiment。**唯一 CLI 入口** |
 | `evals/datasets/` | `eval/rag/datasets/`（**已迁入，随代码入库**） | 旧位置 `data/eval/` 被 `.gitignore` 忽略，评测集看不到、改不了、review 不了。格式同步统一为 v2，见 [eval-dataset-schema.md](./eval-dataset-schema.md) |
 | `evals/experiments/` | `data/eval_rag/<run_id>/`（新） | **本方案最重要的结构改进**，见 5.3 |
-| `evals/logs/` | `data/eval_rag/<run_id>/run.log` | ⚠️ **绝不落顶层 `logs/`**：那是 `app/trace` 的落盘区（`logs/<日期>/metrics.log`），混进去会让 `backend/tools/` 的探针把评测日志当请求日志解析 |
+| `evals/logs/` | `data/eval_rag/<run_id>/run.log` | ⚠️ **绝不落顶层 `logs/`**：那是 `app/engine/trace` 的落盘区（`logs/<日期>/metrics.log`），混进去会让 `backend/tools/` 的探针把评测日志当请求日志解析 |
 | `pyproject.toml` | **不建** | 单一 uv 项目共享一份 `uv.lock`；另起项目要么上 workspace（改 CI 的 `uv sync --locked` 契约），要么维护第二份 lockfile。而评测代码本来就要 import `app.*`（channels / config / embedder），跨项目引用更别扭 |
 | `README.md` | `eval/rag/README.md` | 面向使用者：怎么跑、产物在哪。设计文档留在 `docs/`（本文件） |
 | `__init__.py` | `eval/rag/__init__.py` | 常规 |
@@ -316,9 +316,9 @@ async def retrieve(question: str, textbook: str, config: str) -> RetrievalResult
 
 - `eval.retrieval.channels.run_dense / run_sparse / run_hybrid / run_hyde_rrf / run_deep`：检索实现。
 - `eval.retrieval.metrics.recall_at_k / mean_reciprocal_rank_at_k`：① 的对照实现与 ② 的实现。
-- `app.ml.reranker` / 底层模型单例：预热。
+- `app.engine.ml.reranker` / 底层模型单例：预热。
 
-**⛔ 硬约束**：`eval/rag/` 是唯一 import ragas 的地方，**绝不能让 ragas 出现在 `app/api` / `app/agent` 的导入路径上**。服务进程在 lifespan 里 `build_graph` + 连 PostgreSQL（见 CLAUDE.md），多一个 `datasets`/`tiktoken` 级别的重依赖会直接拖慢启动和 CI。
+**⛔ 硬约束**：`eval/rag/` 是唯一 import ragas 的地方，**绝不能让 ragas 出现在 `app/web` / `app/engine` 的导入路径上**。服务进程在 lifespan 里 `build_graph` + 连 PostgreSQL（见 CLAUDE.md），多一个 `datasets`/`tiktoken` 级别的重依赖会直接拖慢启动和 CI。
 
 ### 5.3 experiment 升为一等公民
 
@@ -372,7 +372,7 @@ data/eval_rag/
   - `retrieved_contexts`：取自**实时检索返回的 hit**（`entity["text"]`），因为那正是被测系统实际看到的东西。
   - `reference_contexts`：取自 **`eval/rag/datasets/gold_contexts/<key>.json`**（随题集一起入库的 gold 正文），加载时逐条重算 `sha1(正文)[:12]` 与 chunk id 末段对账，**不需要 Milvus 也不需要全量语料转储**就能自证正文没被改过（见 [eval-dataset-schema.md](./eval-dataset-schema.md) 3.3 / 3.4）。题集里**不存** gold 正文副本——旧版的 `gold_evidence[].excerpt` 正是被删掉的那份：C语言与数据结构两本的 50/50 条曾被截断，而另四本没有，两份正文不一致且无人察觉。
 - **正文口径**：一律用**裸 chunk 正文**。检索侧不做 `safety.wrap_untrusted`（那是给模型看的东西，不是评测对象），也不要去掉 markdown 标题路径前缀——自己清洗会引入不可比的差异。
-- **边界**：**ragas 管质量，采集脚本管成本。** 延迟不进 ragas（它没有这个概念），由采集阶段用 `time.perf_counter()` 记录，落在 envelope 里单独报告。也不要为离线评测去接 `app/trace`：无请求上下文时 `mark_stage` 是静默 no-op，接了也没数据，反倒制造"这里有观测"的错觉。
+- **边界**：**ragas 管质量，采集脚本管成本。** 延迟不进 ragas（它没有这个概念），由采集阶段用 `time.perf_counter()` 记录，落在 envelope 里单独报告。也不要为离线评测去接 `app/engine/trace`：无请求上下文时 `mark_stage` 是静默 no-op，接了也没数据，反倒制造"这里有观测"的错觉。
 
 ***
 
@@ -395,7 +395,7 @@ data/eval_rag/
 
 ### 6.2 攒批器：线上要，离线不要（实测）
 
-`app/ml/` 的 `BatchEmbedder` / `BatchReranker` 是**动态攒批器**：把并发到达的小请求（1~6 条）攒一批，一次前向再按序拆分回填。drainer 拿到第一条后会**开一个 `_MAX_WAIT_S = 10ms` 的窗口**，用几毫秒延迟换 GPU 吞吐。
+`app/engine/ml/` 的 `BatchEmbedder` / `BatchReranker` 是**动态攒批器**：把并发到达的小请求（1~6 条）攒一批，一次前向再按序拆分回填。drainer 拿到第一条后会**开一个 `_MAX_WAIT_S = 10ms` 的窗口**，用几毫秒延迟换 GPU 吞吐。
 
 **这一段是本机实测**（RTX 5060 + BGE-M3 fp16，串行单飞 8 次取中位）：
 
@@ -417,7 +417,7 @@ data/eval_rag/
 两个实现细节值得写进注释，因为容易做错：
 
 1. drainer 在应用窗口前应先 `get_nowait()` 把**已经在队列里**的请求吃掉——直通模式仍能合并同刻到达的请求，不会退化成"每次前向一条"。
-2. 直通入口**仍必须走同一个 drainer**，不能直接 `asyncio.to_thread(generate_embeddings, ...)`。`app.ml.embedding.generate_embeddings` 的线程安全是靠"drainer 单任务串行调用"保证的（锁已按这个前提移除），绕开它去并发调用就是 GPU 并发前向。
+2. 直通入口**仍必须走同一个 drainer**，不能直接 `asyncio.to_thread(generate_embeddings, ...)`。`app.engine.ml.embedding.generate_embeddings` 的线程安全是靠"drainer 单任务串行调用"保证的（锁已按这个前提移除），绕开它去并发调用就是 GPU 并发前向。
 
 **备选（若不想动共享代码）**：离线脚本自己 `await asyncio.to_thread(generate_embeddings, texts)` + 自加锁。更简单，但把"同一个东西两条路径"的问题留下来了，且要自己维护单飞保证。**推荐前者。**
 
@@ -500,7 +500,7 @@ data/eval_rag/
 | `IDBasedContextRecall` 不在 `ragas.metrics.collections`，旧路径在 0.4 起带 deprecation 告警、v1.0 可能移除 | 确定性护栏口径可能失效 | 指标装配收敛在 `metrics.py` 一张表里，换实现只改一处；备选是自定义 metric 复制同样口径（15 行）或退到 `NonLLMContextRecall` |
 | LLM 主口径按配置数线性花钱（`ContextPrecision` 是 **len(contexts) 次/样本**） | 8 配置全跑 6 教材 ≈ **4.3 万次**调用 | 硬约束：LLM 口径只跑 2 个代表配置（≈1.1 万次），其余配置靠确定性护栏；样本落盘使换模型/重算不重跑检索 |
 | `abatch_score` / `@experiment` 都是**无上限全量并发**，且失败条目被静默吞掉 | 撞限流、结果缺行而不知 | 自写分批（Semaphore）而不是直接用 `abatch_score`；每轮结束**核对返回行数 == 输入行数**，缺行要显式列出 |
-| collections 指标只能用 `llm_factory` + `AsyncOpenAI`，不能复用 `app/infra/llm/llm.py` | 评审模型的构造与线上不一致，参数（如思考开关）要另配 | 单起一条构造路径，参数从 `llm_config` 读；先拿一条样本打通再批量 |
+| collections 指标只能用 `llm_factory` + `AsyncOpenAI`，不能复用 `app/engine/infra/llm/llm.py` | 评审模型的构造与线上不一致，参数（如思考开关）要另配 | 单起一条构造路径，参数从 `llm_config` 读；先拿一条样本打通再批量 |
 | LLM 评审与题集作者可能同族 → 相关性偏差 | 语义指标偏乐观 | 评审模型选与建集不同的模型/供应商；报告里标明；LLM 口径永远与确定性口径**并列**读，不单独下结论 |
 | `AnswerRelevancy` 对短答案的偏差：**本方案早先说它"已知系统性偏低"，核源码后不成立**——公式是 `cosine_sim.mean() * int(not all_noncommittal)`，没有长度项，`strictness` 恒为 3。旧版 docstring 只有一句"信息不完整/冗余会被惩罚"，与长度无关 | 无（原判断撤回） | v2 实测分数分布后再下结论，别先按"短答案低分"解读 |
 | 改攒批器触碰线上热路径 | 并发吞吐回退 | 默认窗口值不变、线上入口签名不变；`*_nowait` 是新名字不是改旧名；有单测钉行为 |
