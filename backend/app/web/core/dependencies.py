@@ -21,11 +21,9 @@ from app.web.exceptions.auth import (
 )
 from app.web.models.auth import User
 from app.web.repo.auth import AuthRepository
-from app.web.repo.ingest import IngestionTaskRepository
-from app.web.repo.knowledge import KnowledgeRepository
+from app.web.repo.ingest import IngestionTaskRepository, KnowledgeRepository
 from app.web.services.auth import AuthService, SessionContext
-from app.web.services.ingest import IngestService
-from app.web.services.knowledge import KnowledgeService
+from app.web.services.ingest import IngestService, KnowledgeService
 
 
 def get_auth_service(
@@ -107,5 +105,5 @@ def verify_auth_origin(request: Request) -> None:
 async def get_user_id(
     context: Annotated[SessionContext, Depends(get_current_session)],
 ) -> str:
-    """旧 study/textbook 路由的字符串身份。"""
+    """助手与旧教材目录路由的字符串身份（检索仍以教材名为主键）。"""
     return str(context.user.id)

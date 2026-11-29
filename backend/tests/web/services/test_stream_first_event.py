@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from app.engine.trace import end_request, start_request
-from app.web.services import study as svc
+from app.web.services import assistant as svc
 
 
 def _model_chunk(*, content: str = "", reasoning: str | None = None, tool_calls: list | None = None):
@@ -41,12 +41,12 @@ class _FakeGraph:
 
 
 async def _collect() -> list[str]:
-    return [ev["type"] async for ev in svc.stream_agent({}, {"configurable": {}}, "s1")]
+    return [ev["type"] async for ev in svc.stream_assistant({}, {"configurable": {}}, "s1")]
 
 
 def _run(monkeypatch, pairs: list) -> tuple[list[str], dict[str, float]]:
-    """用假图跑一轮 stream_agent，回传事件类型序列与该请求的阶段耗时。"""
-    monkeypatch.setattr(svc.lifecycle, "study_graph", _FakeGraph(pairs))
+    """用假图跑一轮 stream_assistant，回传事件类型序列与该请求的阶段耗时。"""
+    monkeypatch.setattr(svc.lifecycle, "assistant_graph", _FakeGraph(pairs))
     metrics = start_request("s1", "这一章的重点是什么")
     try:
         events = asyncio.run(_collect())

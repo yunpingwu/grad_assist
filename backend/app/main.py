@@ -60,8 +60,8 @@ async def lifespan(app: FastAPI):
     from app.engine.infra import postgres_client
     from app.web.core.lifecycle import validate_auth_config
     from app.web.db import postgres as app_db
+    from app.web.services import assistant as assistant_service
     from app.web.services import ingest as ingest_service
-    from app.web.services import study as study_service
 
     await postgres_client.open_pools()
     try:
@@ -74,8 +74,8 @@ async def lifespan(app: FastAPI):
         # AsyncPostgresSaver 构造时要求运行中的事件循环，图只能在 lifespan 内装配；
         # setup() 建表（幂等），必须在接收请求前完成。教材摄入图已删除，新流水线
         # 在 Stage 4 接入 web 后再恢复 textbook/ingestion schema 的 checkpointer。
-        study_service.init_graph(postgres_client.get_study_pool())
-        await study_service.setup_checkpointer()
+        assistant_service.init_graph(postgres_client.get_study_pool())
+        await assistant_service.setup_checkpointer()
 
         await _warmup_local_models()
         yield
@@ -90,7 +90,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Textbook Agent",
+    title="Textbook Assistant",
     description="一个将教材向量化后存储入向量数据库的langgraph流程",
     version="0.1.0",
     lifespan=lifespan,

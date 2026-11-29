@@ -57,7 +57,7 @@ def get_llm_client(
     enable_thinking: bool | None = None,
     provider: str | None = None,
 ) -> Any:
-    """获取裸 Chat 模型（非 Agent）；参数相同则复用缓存实例。
+    """获取裸 Chat 模型（非助手运行时）；参数相同则复用缓存实例。
 
     provider 缺省取 ``llm_config.provider``，enable_thinking 缺省按供应商默认。
     """

@@ -298,7 +298,7 @@ def _steps_lines(record: dict[str, Any]) -> list[str]:
         seq = step.get("seq")
         if step.get("kind") == "llm":
             tokens = step.get("tokens") or {}
-            bits = [f"{seq:>3} llm ", f"role={step.get('role') or 'agent':<7}"]
+            bits = [f"{seq:>3} llm ", f"role={step.get('role') or 'assistant':<9}"]
             bits.append(f"in={tokens.get('in')} cached={tokens.get('cached')} out={tokens.get('out')}")
             if step.get("parent_id"):
                 bits.append(f"parent={step['parent_id'][:8]}…")

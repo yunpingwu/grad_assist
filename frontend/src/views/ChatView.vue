@@ -55,14 +55,14 @@ const draft = ref('')
 const deepSearch = ref(false)
 /** 当前阶段提示（保留以兼容后续工具进度事件） */
 const currentStage = ref('')
-/** 写盘确认（agent 要写文件生成资料时弹出） */
+/** 写盘确认（助手要写文件生成资料时弹出） */
 interface ConfirmInfo {
   sessionId: string
   message: string
 }
 const confirmRequest = ref<ConfirmInfo | null>(null)
 const isConfirming = ref(false)
-/** 澄清反问（任务描述不明确时 agent 追问用户；作答后经 clarify_answers 续跑） */
+/** 澄清反问（任务描述不明确时 助手追问用户；作答后经 clarify_answers 续跑） */
 interface ClarifyPanel {
   sessionId: string
   questions: ClarifyQuestion[]
@@ -702,7 +702,7 @@ onBeforeUnmount(() => {
 
         <!-- 阶段提示（SSE stage 事件） -->
         <p v-if="currentStage" class="stage-indicator" aria-live="polite">{{ currentStage }}</p>
-        <!-- 澄清反问面板（agent 认为任务信息不足、需人工补充时） -->
+        <!-- 澄清反问面板（助手认为任务信息不足、需人工补充时） -->
         <div v-if="clarifyPanel" class="clarify-panel" role="dialog" aria-live="polite">
           <p class="clarify-title"><span class="clarify-title-dot" />助手需要先确认一下</p>
           <p v-if="clarifyPanel.error" class="clarify-error">{{ clarifyPanel.error }}</p>
@@ -735,7 +735,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </div>
-        <!-- 写盘确认条（agent 生成资料要写文件时） -->
+        <!-- 写盘确认条（助手生成资料要写文件时） -->
         <div v-if="confirmRequest" class="confirm-bar" role="dialog" aria-live="polite">
           <span class="confirm-msg">{{ confirmRequest.message }}</span>
           <div class="confirm-actions">

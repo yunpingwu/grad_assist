@@ -15,7 +15,7 @@ def client_kwargs(model: str | None, enable_thinking: bool | None) -> dict[str, 
     """返回 ``init_chat_model`` 的平台侧入参（model/api_key/base_url，必要时 extra_body）。
 
     ``enable_thinking`` 缺省为 True——百炼侧维持历史行为（默认开思考）；省时省 token 的
-    调用点（intent/hyde）显式传 False。
+    调用点（hyde 等）显式传 False。
     """
     thinking = True if enable_thinking is None else enable_thinking
     kwargs: dict[str, Any] = {

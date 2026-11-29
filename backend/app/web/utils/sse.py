@@ -1,4 +1,4 @@
-"""SSE 帧编码：只做序列化与 ``data: ...\\n\\n``，事件语义在 agent/events 与 web/services。"""
+"""SSE 帧编码：只做序列化与 ``data: ...\\n\\n``，事件语义在 assistant/events 与 web/services。"""
 
 from __future__ import annotations
 

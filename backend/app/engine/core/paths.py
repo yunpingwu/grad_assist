@@ -1,4 +1,4 @@
-"""项目内固定路径常量：web 与 agent 共用，避免 web 反向依赖 agent 工具。"""
+"""项目内固定路径常量：web 与 assistant 共用，避免 web 反向依赖助手工具。"""
 
 from pathlib import Path
 

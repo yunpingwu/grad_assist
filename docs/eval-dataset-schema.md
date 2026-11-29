@@ -203,7 +203,7 @@ chunk id 的末段是 `sha1(归一化正文)[:12]`（`app/engine/ingestion/chunk
 | `gold_contexts` 与题集引用的 gold 集合完全吻合 | ✔ |
 | C语言、数据结构两本补上 `source_snapshot_sha256` 并与快照文件核对 | ✔ |
 
-**尚未做**：`eval/retrieval/dataset.py` 仍读旧路径旧格式。现有脚本（`run_agent_eval` / `run_multi_user_eval` / `run_ablation` / `intent/*`）因此都还在读 `data/eval/` 下的旧文件，**没有受影响**。等 `eval/rag/` 的加载器写出来后再统一切换；兼容性已核对，被删字段的依赖只有两处且都不受影响：
+**尚未做**：`eval/retrieval/dataset.py` 仍读旧路径旧格式。现有脚本（`run_agent_eval` / `run_multi_user_eval` / `run_ablation`）因此都还在读 `data/eval/` 下的旧文件，**没有受影响**。等 `eval/rag/` 的加载器写出来后再统一切换；兼容性已核对，被删字段的依赖只有两处且都不受影响：
 
 - `run_agent_eval.py:225` 用 `question.get("answer_points", [])`（字段保留）；
 - `run_multi_user_eval.py:109` 的 `topic` 取的是**多轮会话**的 topic（`data/eval_multi_turn/qa_set.json`，另一份数据），不是题目级 topic。
@@ -214,5 +214,5 @@ chunk id 的末段是 `sha1(归一化正文)[:12]`（`app/engine/ingestion/chunk
 
 ## 7. 不在本规范内
 
-- **多轮集** `data/eval_multi_turn/qa_set.json`（`schema_version` / `books` / `conversations[].turns[]`）是另一套结构，服务于 agent 端到端评测。本轮不动；将来要统一时，`turns[]` 里的 `gold_chunk_ids` 应当复用本规范的 id 与快照校验约定。
-- **意图集** `data/eval/intent/intent_extra.json`（`cases[]`）与检索无关，不适用。
+- **多轮集** `data/eval_multi_turn/qa_set.json`（`schema_version` / `books` / `conversations[].turns[]`）是另一套结构，服务于助手端到端评测。本轮不动；将来要统一时，`turns[]` 里的 `gold_chunk_ids` 应当复用本规范的 id 与快照校验约定。
+- **意图集** 已随前置意图识别下线（`eval/intent/` 与 `data/eval/intent/` 不再维护）。

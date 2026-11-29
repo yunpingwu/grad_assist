@@ -1,5 +1,12 @@
-"""Web 层异常：基类、认证/知识库域异常与全局 handler。"""
+"""Web 层异常：基类、按域异常与全局 handler。"""
 
+from app.web.exceptions.assistant import (
+    ArtifactNotFound,
+    AssistantError,
+    InvalidArtifactPath,
+    MissingSessionId,
+    MissingTextbookName,
+)
 from app.web.exceptions.auth import (
     AuthenticationRequired,
     AuthError,
@@ -11,7 +18,7 @@ from app.web.exceptions.auth import (
     WeakPassword,
 )
 from app.web.exceptions.base import AppError
-from app.web.exceptions.knowledge import (
+from app.web.exceptions.ingest import (
     DocumentNotFound,
     DocumentQuotaExceeded,
     EmptyFile,
@@ -23,6 +30,7 @@ from app.web.exceptions.knowledge import (
     KnowledgeBaseBusy,
     KnowledgeBaseNameTaken,
     KnowledgeBaseNotFound,
+    KnowledgeBaseQuotaExceeded,
     KnowledgeError,
     KnowledgeImageNotFound,
     KnowledgeImageUnavailable,
@@ -35,6 +43,8 @@ from app.web.exceptions.knowledge import (
 
 __all__ = [
     "AppError",
+    "ArtifactNotFound",
+    "AssistantError",
     "AuthError",
     "AuthenticationRequired",
     "CsrfValidationFailed",
@@ -46,18 +56,22 @@ __all__ = [
     "InactiveUser",
     "IngestionRetryNotAllowed",
     "IngestionTaskNotFound",
+    "InvalidArtifactPath",
     "InvalidCredentials",
     "InvalidFileName",
-    "InvalidSession",
     "InvalidKnowledgeBaseName",
+    "InvalidSession",
     "KnowledgeBaseBusy",
     "KnowledgeBaseNameTaken",
     "KnowledgeBaseNotFound",
+    "KnowledgeBaseQuotaExceeded",
     "KnowledgeError",
     "KnowledgeImageNotFound",
     "KnowledgeImageUnavailable",
     "KnowledgeTableNotFound",
     "KnowledgeTableUnavailable",
+    "MissingSessionId",
+    "MissingTextbookName",
     "TooManyFiles",
     "UnsupportedFileType",
     "UploadTooLarge",

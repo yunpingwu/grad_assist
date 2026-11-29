@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-from app.web.services.study.chat import _hanging_write_count
+from app.web.services.assistant.chat import _hanging_write_count
 
 
 def _snapshot(*values: dict) -> SimpleNamespace:

@@ -25,7 +25,7 @@ class LLMSettings(BaseSettings):
     model: str = Field(default="deepseek-v4-flash", validation_alias="MODEL")
     visual_model: str = Field(default="", validation_alias="VISUAL_MODEL")
     # 模型输入窗口（token）：会话压缩的触发线（窗口 × 50%）按它算
-    # （见 agent/compaction.py，取值入口 current_context_window）。
+    # （见 assistant/compaction.py，取值入口 current_context_window）。
     # 按所用模型的真实窗口填——填小了过早压缩、填大了窗口溢出前不压缩，都不报错，只是行为悄悄变。
     context_window: int = Field(default=500_000, validation_alias="MODEL_CONTEXT_WINDOW")
     base_url: str = Field(
@@ -44,7 +44,7 @@ class DeepSeekSettings(BaseSettings):
     api_key: str = Field(default="", validation_alias="DEEPSEEK_API_KEY")
     base_url: str = Field(default="https://api.deepseek.com", validation_alias="DEEPSEEK_BASE_URL")
     model: str = Field(default="deepseek-flash", validation_alias="DEEPSEEK_MODEL")
-    # 默认关思考：agent 一轮十几到几十次调用，思考是主要耗时与成本项；需要时再开
+    # 默认关思考：助手一轮十几到几十次调用，思考是主要耗时与成本项；需要时再开
     enable_thinking: bool = Field(default=False, validation_alias="DEEPSEEK_ENABLE_THINKING")
     # 思考强度（官方取值 low/high/max，默认 high；关闭思考走 enable_thinking）
     reasoning_effort: Literal["low", "high", "max"] = Field(default="high", validation_alias="DEEPSEEK_REASONING_EFFORT")
@@ -261,7 +261,7 @@ class TraceSettings(BaseSettings):
 
     三档：digest 只留长度与指纹（最省，判「两次调用是否同前缀」够用）；preview 另留首尾
     摘要（排障主用档）；full 连正文一起落（日志大 10~20 倍，只在复现具体问题时开）。
-    单个 agent 调用的输入有一两万 token，全量落盘会让单条记录膨胀到数百 KB。
+    单个助手调用的输入有一两万 token，全量落盘会让单条记录膨胀到数百 KB。
     """
 
     model_config = SettingsConfigDict(extra="ignore")

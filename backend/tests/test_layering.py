@@ -1,13 +1,14 @@
-"""分层约束：用 AST 扫 import，钉住 Web / Agent 运行时内部的依赖方向。
+"""分层约束：用 AST 扫 import，钉住 Web / 助手运行时内部的依赖方向。
 
-``app/engine`` 既是问答流水线（包根模块与 tools），也是运行时子包（config/core/
-infra/ingestion/intent/ml/prompts/retrieval/trace）的父包。判定规则：
+``app/engine`` 是问答助手（``assistant/``）与共享底座/能力层（config/core/infra/
+ingestion/ml/prompts/retrieval/trace）的父包。判定规则：
 
 - ``app.engine.<layer>`` 且第三段属于已知子包 → 该子包层；
-- 其余 ``app.engine.*``（graph/tools/state 等）→ pipeline。
+- 其余 ``app.engine.*``（包根模块）→ pipeline。
 
 ``app/web`` 是组合根，可以依赖所有层；但 ``web/api`` 只能经 ``web/services``，
-不得直接 import 任何 ``app.engine``。``eval/`` 只允许依赖能力层与 infra。
+不得直接 import 任何 ``app.engine``。``eval/`` 只允许依赖能力层与 infra，不得
+依赖问答助手的图与工具。
 """
 
 from __future__ import annotations
@@ -22,25 +23,26 @@ ENGINE_ROOT = APP_ROOT / "engine"
 EVAL_ROOT = BACKEND_ROOT / "eval"
 
 ENGINE_LAYERS = {
+    "assistant",
     "config",
     "core",
     "infra",
     "ingestion",
-    "intent",
     "ml",
     "prompts",
     "retrieval",
     "trace",
 }
 
-# app/engine 内：各层不得 import 的层；config/core/trace/prompts 是横切层，不限制
+# app/engine 内：各层不得 import 的层；config/core/trace/prompts 是横切层，不限制。
+# assistant 是问答运行时（依赖能力层），能力层不得反向 import 它。
 FORBIDDEN = {
     "pipeline": {"ingestion", "web"},
-    "retrieval": {"pipeline", "ingestion", "web"},
-    "intent": {"pipeline", "ingestion", "web"},
-    "ingestion": {"pipeline", "web"},
-    "infra": {"pipeline", "retrieval", "intent", "ingestion", "web"},
-    "ml": {"pipeline", "retrieval", "intent", "ingestion", "web"},
+    "assistant": {"ingestion", "web"},
+    "retrieval": {"assistant", "ingestion", "web"},
+    "ingestion": {"assistant", "web"},
+    "infra": {"assistant", "retrieval", "ingestion", "web"},
+    "ml": {"assistant", "retrieval", "ingestion", "web"},
 }
 
 # web 内部分层：api → services → repo → models；下层不得反向 import 上层
@@ -75,7 +77,6 @@ def _engine_layer(module: str) -> str | None:
 def _iter_engine_files(package: str) -> Iterable[Path]:
     if package == "pipeline":
         yield from (ENGINE_ROOT.glob("*.py"))
-        yield from (ENGINE_ROOT / "tools").rglob("*.py")
         return
     yield from (ENGINE_ROOT / package).rglob("*.py")
 
@@ -133,7 +134,7 @@ def test_eval_does_not_import_runtime_pipelines() -> None:
         if "__pycache__" in path.parts:
             continue
         for module in _imported_modules(path):
-            if module.startswith("app.web") or _engine_layer(module) in {"pipeline", "ingestion"}:
+            if module.startswith("app.web") or _engine_layer(module) in {"pipeline", "assistant", "ingestion"}:
                 violations.append(f"{path.relative_to(BACKEND_ROOT)}: eval -> {module}")
 
     assert not violations, "eval 反向依赖运行时编排：\n" + "\n".join(violations)

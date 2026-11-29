@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from app.web.services import uploads
+from app.web.services.ingest import uploads
 
 
 def test_remove_task_and_kb_dirs(tmp_path: Path, monkeypatch) -> None:

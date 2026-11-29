@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from app.web.schemas.requests.chat import ChatRequest, ClarifyAnswerRequest
+from app.web.schemas.requests.assistant import ChatRequest, ClarifyAnswerRequest
 
 
 def test_overlong_query_rejected() -> None:

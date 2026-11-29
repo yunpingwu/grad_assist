@@ -43,7 +43,7 @@ def flush_metrics() -> None:
 
 
 def _mark_resolved(metrics: RequestMetrics) -> None:
-    """给 agent 主体调用的 tool_calls 标 ``resolved``：本请求内是否有对应工具步执行过。
+    """给助手主体调用的 tool_calls 标 ``resolved``：本请求内是否有对应工具步执行过。
 
     被 HITL / 限流 / 中断拦下的调用会留下 false，续跑的执行步在另一条请求记录里。
     """

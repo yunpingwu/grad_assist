@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi import UploadFile
 
-from app.web.exceptions.knowledge import (
+from app.web.exceptions.ingest import (
     DocumentQuotaExceeded,
     EmptyFile,
     IngestionRetryNotAllowed,
@@ -22,8 +22,8 @@ from app.web.exceptions.knowledge import (
     UnsupportedFileType,
     UploadTooLarge,
 )
-from app.web.services import ingest as ingest_module
 from app.web.services.ingest import IngestService
+from app.web.services.ingest import tasks as ingest_module
 from tests.web.fakes import FakeIngestionTaskRepository, FakeKnowledgeRepository
 
 KB_ID = "kb_test"
@@ -52,7 +52,7 @@ def _seed_kb(repository: FakeKnowledgeRepository, owner_id: int = OWNER_ID) -> N
 def context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     upload_root = tmp_path / "uploads"
     monkeypatch.setattr(ingest_module, "UPLOAD_ROOT", upload_root)
-    from app.web.services import uploads as uploads_module
+    from app.web.services.ingest import uploads as uploads_module
 
     monkeypatch.setattr(uploads_module, "UPLOAD_ROOT", upload_root)
     scheduled: list[tuple] = []

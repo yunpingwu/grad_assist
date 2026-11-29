@@ -1,6 +1,6 @@
 """消息来源标记测试：压缩注入的回顾必须能被三处消费方认出来。
 
-回显、会话计数、意图层历史全靠 ``is_summary_message`` 挡它；标记对不上时三处会一起静默失效
+回显与会话计数全靠 ``is_summary_message`` 挡它；标记对不上时两处会一起静默失效
 （回顾以「用户」身份冒出来）。所以这里跑真压缩、拿它实际写进消息的标记断言，而不是只比常量。
 """
 
@@ -9,7 +9,7 @@ import asyncio
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 
-from app.engine.compaction import HistoryCompactionMiddleware
+from app.engine.assistant.compaction import HistoryCompactionMiddleware
 from app.engine.core.message_sources import SUMMARY_SOURCE, TURN_INSTRUCTION_SOURCE, is_summary_message
 
 
@@ -29,7 +29,7 @@ def test_compaction_output_is_recognized_as_summary() -> None:
 
     assert update is not None, "样本没触发压缩，用例本身失效"
     recaps = [m for m in update["messages"] if is_summary_message(m)]
-    assert recaps, f"压缩写的标记不再是 {SUMMARY_SOURCE!r}，回显/计数/意图三处会一起静默失效"
+    assert recaps, f"压缩写的标记不再是 {SUMMARY_SOURCE!r}，回显/计数两处会一起静默失效"
     assert recaps[0].type == "human", "回顾是 HumanMessage——正因为如此才必须在回显侧挡掉"
 
 

@@ -9,7 +9,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.web.api.ingest import router as ingest_router
+from app.web.api.ingest.tasks import router as ingest_router
 from app.web.core.dependencies import get_current_user_id, get_ingest_service, verify_csrf
 from app.web.exceptions.handlers import register_exception_handlers
 

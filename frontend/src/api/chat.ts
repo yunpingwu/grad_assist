@@ -1,7 +1,7 @@
 /* ============================================================
    API 层：教材助手对话接口封装
    /study/chat 为 SSE 流式对话：token 答案增量 / done 收尾(含 session_id) / error 异常
-   agent 依据意图自主决定是否联网/检索/写文件；检索快慢档（深度检索）是唯一由用户定的开关。
+   助手按上下文自主决定是否联网/检索/写文件；检索快慢档（深度检索）是唯一由用户定的开关。
    普通 JSON 请求走共享 axios 实例（http），SSE 流式走 fetch（axios 无法读流式 body）。
    ============================================================ */
 
@@ -35,9 +35,9 @@ export interface StreamHandlers {
   onToken?: (content: string) => void
   onDone?: (sessionId: string) => void
   onError?: (message: string) => void
-  /** 写盘确认请求（agent 要写文件生成资料时） */
+  /** 写盘确认请求（助手要写文件生成资料时） */
   onNeedConfirm?: (info: { sessionId: string; message: string }) => void
-  /** 澄清反问请求（任务描述不明确时 agent 追问用户；作答经 clarify_answers 续跑） */
+  /** 澄清反问请求（任务描述不明确时 助手追问用户；作答经 clarify_answers 续跑） */
   onClarify?: (info: { sessionId: string; questions: ClarifyQuestion[]; maxQuestions: number; error?: string }) => void
   /** 工具调用进度（检索结果等；从前端折叠展示，不混入正文） */
   onTool?: (info: { status: 'start' | 'done'; name: string; id?: string; content?: string }) => void

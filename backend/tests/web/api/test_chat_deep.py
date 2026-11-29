@@ -7,9 +7,9 @@ deep 从模型可见参数里摘掉后，这条 state 通道就是唯一来源�
 import asyncio
 from typing import Any
 
-from app.web.api import study as route
+from app.web.api.assistant import chat as route
 from app.web.schemas.requests import ChatRequest
-from app.web.services import study as svc
+from app.web.services import assistant as svc
 
 
 class _Snap:
@@ -27,15 +27,15 @@ class _FakeGraph:
 
 
 def _run(monkeypatch, req: ChatRequest) -> list:
-    """打桩跑一轮 chat 端点，回传 stream_agent 收到的图输入序列。"""
+    """打桩跑一轮 chat 端点，回传 stream_assistant 收到的图输入序列。"""
     seen: list = []
 
-    async def _fake_stream(agent_input, config, session_id):
-        seen.append(agent_input)
+    async def _fake_stream(assistant_input, config, session_id):
+        seen.append(assistant_input)
         yield {"type": "done", "session_id": session_id}
 
-    monkeypatch.setattr(svc.lifecycle, "study_graph", _FakeGraph())
-    monkeypatch.setattr(svc.chat, "stream_agent", _fake_stream)
+    monkeypatch.setattr(svc.lifecycle, "assistant_graph", _FakeGraph())
+    monkeypatch.setattr(svc.chat, "stream_assistant", _fake_stream)
     monkeypatch.setattr(svc.chat, "flush_metrics", svc.chat.end_request)
     resp = asyncio.run(route.chat(req, user_id="u1"))
     asyncio.run(_drain(resp))
@@ -57,6 +57,6 @@ def test_chat_passes_deep_into_graph_state(monkeypatch) -> None:
     seen = _run(monkeypatch, ChatRequest(textbook_name="C语言程序设计", query="指针是什么", deep=True))
 
     assert len(seen) == 1
-    agent_input = seen[0]
-    assert isinstance(agent_input, dict), "新问题应是 state 输入而非 Command"
-    assert agent_input["deep"] is True, f"state 未透传 deep：{sorted(agent_input)}"
+    assistant_input = seen[0]
+    assert isinstance(assistant_input, dict), "新问题应是 state 输入而非 Command"
+    assert assistant_input["deep"] is True, f"state 未透传 deep：{sorted(assistant_input)}"

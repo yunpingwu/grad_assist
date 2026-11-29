@@ -40,7 +40,7 @@
     与最小版 `knowledge.documents`（doc_id/kb_id/filename/chunk_count/时间戳）；后者只供详情页
     展示，正文与向量仍以 Milvus 为准。
   - 模型/仓储/服务分别在 `web/models/knowledge.py`、`web/repo/knowledge.py`、
-    `web/services/knowledge.py`：面向用户的业务表归 Web 领域，engine 不读写；auth 与 knowledge
+    `web/services/ingest/knowledge.py`：面向用户的业务表归 Web 领域，engine 不读写；auth 与 knowledge
     共享 `web/models/base.py` 的同一份 metadata，跨 schema 外键才能解析。
   - `/knowledge-bases` CRUD，按 `auth.users.id` 隔离；别人的 kb_id 统一 404；响应只给
     `document_count`，不暴露物理 collection 名。创建 KB 时由 kb_id 确定性生成 collection 名
@@ -56,7 +56,7 @@
     `backend/uploads/{owner_id}/{kb_id}/{task_id}/{files,work}`；限制由 `KnowledgeSettings`
     （文件数 50 / 单文件 200MB / 总 500MB）控制；另有软配额：每用户 20 个 KB、每 KB 200 份文档。
   - 任务：`knowledge.ingestion_tasks` 记录 task_id/status/stage/file_count/success_count/
-    failed_count/error/时间戳；`web/services/ingest.py` 用 `asyncio.create_task` 后台跑
+    failed_count/error/时间戳；`web/services/ingest/tasks.py` 用 `asyncio.create_task` 后台跑
     `build_ingestion_graph`，用 `astream(stream_mode="values")` 推进解析→切分→增强→索引阶段。
   - 状态/取消/重试：`GET /tasks`、`GET /tasks/{task_id}`、`POST .../cancel`、`POST .../retry`；
     同一 KB 有 queued/running 任务时拒绝新上传；启动时把残留 queued/running 任务标 failed。

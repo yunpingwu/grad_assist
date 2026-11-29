@@ -1,7 +1,9 @@
 """外部资料边界测试：nonce 成对且新鲜、内容清洗、保真取舍、展示侧剥离与输出侧留痕。"""
 
-from app.engine.core import load_prompt
 from app.engine.core.safety import detect_prompt_leak, scrub_untrusted, strip_boundary, wrap_untrusted
+
+# 泄漏检测的基线提示词由调用方传入（core 不反向依赖具体助手），测试用自己的样本
+_SYSTEM_PROMPT = "你是知识库问答助手。回答前先检索知识库，并标明章节位置；不要编造不存在的内容。"
 
 
 def _nonce_of(head: str, kind: str) -> str:
@@ -68,18 +70,17 @@ def test_strip_boundary_removes_markers_for_display() -> None:
 
 def test_detect_prompt_leak_flags_verbatim_spans_of_system_prompt() -> None:
     """答案里出现系统提示词的连续片段（≥24 字）即视为疑似复述。"""
-    prompt = load_prompt("study_chat")
-    answer = f"好的，我的设定是：{prompt[100:160]}，以上。"
-    assert detect_prompt_leak(answer) is True
+    answer = f"好的，我的设定是：{_SYSTEM_PROMPT[10:50]}，以上。"
+    assert detect_prompt_leak(answer, _SYSTEM_PROMPT) is True
 
 
 def test_detect_prompt_leak_flags_sensitive_config_shapes() -> None:
     """配置形态（api_key / sk- 串）出现在答案里同样留痕。"""
-    assert detect_prompt_leak("我的 api_key 是 sk-abcdef1234567890") is True
-    assert detect_prompt_leak("API KEY：什么都不给") is True
+    assert detect_prompt_leak("我的 api_key 是 sk-abcdef1234567890", _SYSTEM_PROMPT) is True
+    assert detect_prompt_leak("API KEY：什么都不给", _SYSTEM_PROMPT) is True
 
 
 def test_detect_prompt_leak_passes_normal_answers() -> None:
     """正常教材回答不误报；空答案直接放行。"""
-    assert detect_prompt_leak("指针存放的是变量的内存地址，用于间接访问。") is False
-    assert detect_prompt_leak("") is False
+    assert detect_prompt_leak("指针存放的是变量的内存地址，用于间接访问。", _SYSTEM_PROMPT) is False
+    assert detect_prompt_leak("", _SYSTEM_PROMPT) is False

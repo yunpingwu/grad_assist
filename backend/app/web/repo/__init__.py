@@ -1,7 +1,6 @@
-"""数据访问层：只做查询/写入，业务规则留在 services。"""
+"""数据访问层：按业务域分包，只做查询/写入，业务规则留在 services。"""
 
 from app.web.repo.auth import AuthRepository
-from app.web.repo.ingest import IngestionTaskRepository
-from app.web.repo.knowledge import KnowledgeRepository
+from app.web.repo.ingest import IngestionTaskRepository, KnowledgeRepository
 
 __all__ = ["AuthRepository", "IngestionTaskRepository", "KnowledgeRepository"]

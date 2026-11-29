@@ -28,7 +28,7 @@ load_textbook → split_contents(切前 30 页找目录) → split(人工确认 
 | 目录 | 固定切前 30 页找印刷目录，再人工确认页码偏移（`split_contents.py:25`、`split.py:208-210`） | 1+N 次 MinerU 调用；偏移易错；扫描件/多栏排版脆弱 |
 | 切分 | 500/2000/200 字符硬编码，只认 `##`（`split_text_and_store.py:16-30`） | 结构丢失；长块超过精排模型输入；无父子块 |
 | 存储 | 一个教材一个 collection，注册表主键是教材名（`retrieval/store.py:79,100`） | 跨文档检索难；collection 数量随教材线性膨胀；没有 KB 概念 |
-| 下游 | Agent 状态绑定单个 `textbook_name`（`app/engine/tools/search.py:244`） | 即使摄入通用了，检索仍然只能查一本教材 |
+| 下游 | 助手状态绑定单个 `textbook_name`（`app/engine/assistant/tools/search.py`） | 即使摄入通用了，检索仍然只能查一本教材 |
 | 评测 | gold chunk id 依赖正文 hash（`docs/eval-dataset-schema.md:89`） | 切分一变，302 条 gold 全部失效 |
 
 本设计要解决的是上面六件事，而不是只加几个 splitter。
@@ -757,7 +757,7 @@ stable_key = sha1(kb_id | doc_id | heading_path | block_type | normalized_text)[
 
 ### 6.3 检索范围与下游改造
 
-Agent 状态：
+助手状态：
 
 ```python
 # 旧

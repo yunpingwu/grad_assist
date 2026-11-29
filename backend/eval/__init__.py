@@ -1,6 +1,6 @@
-"""离线评测子包：``retrieval``（检索消融）与 ``intent``（意图识别）两条独立线。
+"""离线评测子包：``retrieval``（检索消融）与 ``rag``（端到端 RAG 指标）两条独立线。
 
-入口按模块运行，如 ``python -m eval.intent.run_eval``。
+入口按模块运行，如 ``python -m eval.retrieval.run_ablation`` 或 ``python -m eval.rag.rag``。
 """
 
 from eval.retrieval.channels import (

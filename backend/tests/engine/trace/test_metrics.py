@@ -102,16 +102,16 @@ def test_flush_marks_unexecuted_tool_calls_unresolved(monkeypatch, tmp_path: Pat
     assert record["retrieved_chunk_ids"] == []
 
 
-def test_resolved_only_marks_agent_tool_calls(monkeypatch, tmp_path: Path) -> None:
-    """非 agent 调用（intent 的结构化输出）不打 resolved 标记：那是 function_calling 载荷，不是工具执行。"""
+def test_resolved_only_marks_assistant_tool_calls(monkeypatch, tmp_path: Path) -> None:
+    """非助手调用（工具内辅助调用的结构化输出）不打 resolved 标记：那是 function_calling 载荷，不是工具执行。"""
     monkeypatch.setattr(metrics_mod, "LOGS_DIR", tmp_path)
 
     start_request("sess-3", "q")
     handler = llm_usage.get_handler()
     assert handler is not None
-    handler.on_chat_model_start({}, [[HumanMessage(content="q")]], run_id="run-i", tags=["trace_role:intent"])
+    handler.on_chat_model_start({}, [[HumanMessage(content="q")]], run_id="run-i", tags=["trace_role:hyde"])
     handler.on_llm_end(
-        _response("", tool_calls=[{"id": "call_decision", "name": "_IntentDecision", "args": {}}]),
+        _response("", tool_calls=[{"id": "call_decision", "name": "_StructuredDecision", "args": {}}]),
         run_id="run-i",
     )
     metrics_mod.flush_metrics()

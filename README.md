@@ -1,8 +1,8 @@
-# 研途智学 · Textbook RAG Agent
+# 研途智学 · Textbook RAG Assistant
 
 面向复习备考的教材问答与助手系统：将扫描版计算机教材处理为**可追问、可溯源**的知识库，覆盖教材摄入、混合检索、多轮问答与离线评测四大环节。独立完成前后端与服务化联调。
 
-![CI](https://github.com/yunpingwu/grad_assist/actions/workflows/ci.yml/badge.svg) ![python](https://img.shields.io/badge/Python-3.13-blue) ![framework](https://img.shields.io/badge/Agent-LangGraph%20%2B%20FastAPI-green)
+![CI](https://github.com/yunpingwu/grad_assist/actions/workflows/ci.yml/badge.svg) ![python](https://img.shields.io/badge/Python-3.13-blue) ![framework](https://img.shields.io/badge/Assistant-LangGraph%20%2B%20FastAPI-green)
 
 ## 核心指标
 
@@ -26,10 +26,9 @@ flowchart LR
     Enrich --> Store[(Milvus + MinIO<br/>章节溯源元数据)]
   end
 
-  subgraph agent [问答 Agent agent]
-    Q[用户消息 SSE] --> Pre[前置理解<br/>意图三档漏斗，兜底层读历史]
-    Pre --> Prompt[按意图动态加载 Prompt]
-    Prompt --> React[ReAct 循环<br/>检索/读写/澄清工具编排]
+  subgraph assistant [问答助手 assistant]
+    Q[用户消息 SSE] --> Ctx[静态壳 + 尾部本轮指令<br/>知识库名 / 任务目标]
+    Ctx --> React[ReAct 循环<br/>检索/读写/澄清工具编排]
     React --> R[FastAPI SSE 流式输出]
   end
 
@@ -42,15 +41,15 @@ flowchart LR
 - **快路径**：BGE-M3 dense + sparse 混合召回（WeightedRanker 0.8/0.2），Milvus 单请求完成；
 - **深度路径**：在原查询之外并行生成 HyDE 假设文档向量做第二路召回，RRF（k=60）融合两路结果，再过 BGE-Reranker-large 精排；
 - **上下文控制**（三层，逐层都只动「发给模型的视图」，不动 state 台账）：
-  1. **静态壳 + 尾部本轮指令**：system prompt 只装全局静态内容，教材名/意图/任务目标每轮作为一条尾部 SystemMessage 追加一次——前缀缓存从第一条 token 起命中；
+  1. **静态壳 + 尾部本轮指令**：system prompt 只装全局静态内容，知识库名/任务目标每轮作为一条尾部 SystemMessage 追加一次——前缀缓存从第一条 token 起命中；
   2. **往轮原文回收**：轮首把上一轮用过的工具原文换成一句占位（判据是「体积过线 + `artifact` 里存着干净原文」，不认工具名单）；原文随 ToolMessage 的 artifact 落 checkpoint 但不进请求，`/history` 回显仍读得到原文；
   3. **会话压缩**：视图逼近模型窗口一半（`MODEL_CONTEXT_WINDOW` / `DEEPSEEK_CONTEXT_WINDOW` × 50%）时，在轮首把更早的历史收成一份中文回顾置顶，水位线之后的消息原样保留；被压掉的消息留在 state 里，回显与审计不受影响。摘要调用失败时保持完整历史（下轮再试），不会用一条报错顶掉对话。
   另有一道 per-session 成本护栏兜底（轮内不设体积闸门：成批取材料的大任务需要它）。
 
-### Agent 能力
+### 助手能力
 
-- 意图三级漏斗路由（关键词 → embedding 相似度 → LLM 结构化输出兜底），按意图动态装配 system prompt 行为块（工具集固定）；对话历史只喂给兜底层，用于消解「那再来十道」这类省略句；兜底层单独收紧超时且不重试，判不准即回退「讲解」块，不阻塞主链路；
-- 工具：`search_textbook`（限定教材检索）、`list_chapters`、`write_file`/`edit_file`/`append_file`（资料生成，Human-in-the-loop 写盘确认）、`clarify`（澄清反问）、联网搜索（MCP）；
+- 单一通用提示词：静态壳描述依据、检索策略、工具用法与安全边界，本轮知识库名与任务目标作为尾部指令追加；不做前置意图分类，模型在 ReAct 循环里自行决定检索、章节定位、出题/计划/资料生成等路径；
+- 工具：`search_textbook`（限定当前知识库检索）、`list_chapters`、`write_file`/`edit_file`/`append_file`（资料生成，Human-in-the-loop 写盘确认）、`clarify`（澄清反问）、联网搜索（MCP）；
 - 会话状态经 PostgreSQL checkpointer（`AsyncPostgresSaver`）持久化，`thread_id = user_id:session_id`，支持断流续跑与写盘确认 resume；对话与摄入各用一个独立 schema（`study` / `textbook`）。
 
 ## 技术栈
@@ -135,13 +134,12 @@ uv run python -m eval.retrieval.run_multi_user_eval
 backend/
 ├── app/              # FastAPI + LangGraph 后端
 │   ├── main.py       # 进程唯一入口与 FastAPI 装配（cd backend && uv run python -m app.main）
-│   ├── web/          # Web 分层：api / services / repo / models / schemas / core
+│   ├── web/          # Web 分层 + 按域分包：auth / assistant / ingest（api、services、repo、models、exceptions、schemas）
 │   └── engine/       # 业务运行时
-│       ├── graph.py / middleware.py / tools/   # 问答 Agent 流水线
+│       ├── assistant/        # 问答助手：图、状态、中间件、工具与提示词
 │       ├── retrieval/    # 检索能力：向量召回、HyDE、RRF、精排、Milvus 教材存储
-│       ├── intent/       # 意图识别能力：三档漏斗与结果实体
 │       ├── ingestion/    # 教材摄入流水线：解析、富化、切分入库
-│       ├── prompts/      # 按意图动态加载的 system prompt
+│       ├── prompts/      # 摄入/检索共用提示词（图片/代码解说、HyDE）
 │       ├── infra/        # Milvus / PostgreSQL / MinIO / LLM 适配
 │       ├── ml/           # BGE-M3 / Reranker 模型加载与动态攒批
 │       ├── core/         # 横切基础件：日志、提示词加载、安全边界、消息标记

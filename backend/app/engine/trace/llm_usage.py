@@ -16,8 +16,8 @@ from app.engine.config import budget_config
 from app.engine.trace.entities import LLMStep, ToolStep
 from app.engine.trace.payload import build_llm_input, build_llm_output, build_tokens, build_tool_result, extract_usage
 
-# 调用角色标签前缀：调用点用 ``config={"tags": [f"{_ROLE_TAG}intent"]}`` 声明自己是谁，
-# 未打标的就是 agent 主体调用（落库 role 为空串）。探针靠它挑出「每轮的首次 agent 调用」，
+# 调用角色标签前缀：调用点用 ``config={"tags": [f"{_ROLE_TAG}hyde"]}`` 声明自己是谁，
+# 未打标的就是助手主体调用（落库 role 为空串）。探针靠它挑出「每轮的首次助手调用」，
 # 否则会把意图兜底那次 267 token 的小调用当成首轮去读命中。
 _ROLE_TAG = "trace_role:"
 
@@ -231,7 +231,7 @@ def _close_llm(step: LLMStep, starts: dict[str, float], firsts: dict[str, float]
 
 
 def _role_from_tags(tags: Any) -> str:
-    """从回调收到的 tags 里取 ``trace_role:`` 前缀标签；没有则空串（agent 主体调用）。"""
+    """从回调收到的 tags 里取 ``trace_role:`` 前缀标签；没有则空串（助手主体调用）。"""
     for tag in tags or ():
         if isinstance(tag, str) and tag.startswith(_ROLE_TAG):
             return tag[len(_ROLE_TAG) :]

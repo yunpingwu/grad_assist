@@ -61,19 +61,19 @@ def _llm_steps(handler: Any) -> list[LLMStep]:
 
 
 def test_llm_steps_carry_role_and_tokens() -> None:
-    """打了 trace_role: 标签的调用记该角色，没打的留空（即 agent 主体调用），并逐条记 token。"""
+    """打了 trace_role: 标签的调用记该角色，没打的留空（即助手主体调用），并逐条记 token。"""
     llm_usage.attach_handler()
     model = GenericFakeChatModel(messages=iter([_reply("甲"), _reply("乙")]))
 
     async def _run() -> None:
-        await model.with_config(tags=["trace_role:intent"]).ainvoke("问一")
+        await model.with_config(tags=["trace_role:hyde"]).ainvoke("问一")
         await model.ainvoke("问二")
 
     asyncio.run(_run())
     handler = llm_usage.get_handler()
     assert handler is not None
     steps = _llm_steps(handler)
-    assert [step.role for step in steps] == ["intent", ""]
+    assert [step.role for step in steps] == ["hyde", ""]
     assert steps[0].tokens == {"in": 120, "cached": 64, "out": 30}
     assert handler.cached_tokens == 128 and handler.llm_calls == 2
 
@@ -101,7 +101,7 @@ def test_llm_steps_carry_timing_split_by_first_chunk() -> None:
     model = _StreamFakeChatModel(messages=iter([AIMessage(content="直 答", usage_metadata=dict(_USAGE))]))
 
     async def _run() -> None:
-        async for _ in model.with_config(tags=["trace_role:intent"]).astream("流式一问"):
+        async for _ in model.with_config(tags=["trace_role:hyde"]).astream("流式一问"):
             pass
         await model.ainvoke("非流式一问")
 
@@ -109,7 +109,7 @@ def test_llm_steps_carry_timing_split_by_first_chunk() -> None:
     handler = llm_usage.get_handler()
     assert handler is not None
     streamed, plain = _llm_steps(handler)
-    assert [step.role for step in (streamed, plain)] == ["intent", ""]
+    assert [step.role for step in (streamed, plain)] == ["hyde", ""]
     assert streamed.first_ms is not None, "流式调用必须记到首 chunk 的等待，否则首屏无法归因"
     assert streamed.first_ms <= streamed.ms, "首 chunk 不可能晚于调用结束"
     assert plain.first_ms is None, "非流式调用没有 token 事件，不能编造首 chunk 时间"

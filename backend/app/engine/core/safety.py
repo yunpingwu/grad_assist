@@ -10,8 +10,6 @@ import re
 import secrets
 import unicodedata
 
-from app.engine.core import load_prompt
-
 # 正文里伪造的边界写法（含中英文括号变体）：中和为「（外部资料…」，杜绝视觉混淆
 _FAKE_BOUNDARY_RE = re.compile(r"[〔【\[（(]\s*/?\s*外部资料")
 # 展示侧要去掉的边界标记行（模型侧不经过这里）：连同标记行前后的分隔换行一起吃掉
@@ -49,14 +47,16 @@ def strip_boundary(text: str) -> str:
     return _DISPLAY_MARKER_RE.sub("", text)
 
 
-def detect_prompt_leak(answer: str, system_prompt: str | None = None) -> bool:
-    """检测回答是否疑似复述系统提示词或漏出配置形态；只留痕告警，不拦截。"""
+def detect_prompt_leak(answer: str, system_prompt: str) -> bool:
+    """检测回答是否疑似复述系统提示词或漏出配置形态；只留痕告警，不拦截。
+
+    ``system_prompt`` 由调用方传入（通常是助手的静态壳），core 不反向依赖具体助手。
+    """
     if not answer:
         return False
     if any(pattern.search(answer) for pattern in _LEAK_PATTERNS):
         return True
-    prompt = system_prompt if system_prompt is not None else load_prompt("study_chat")
     for i in range(max(len(answer) - _LEAK_SPAN, 0) + 1):
-        if answer[i : i + _LEAK_SPAN] in prompt:
+        if answer[i : i + _LEAK_SPAN] in system_prompt:
             return True
     return False

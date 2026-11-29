@@ -61,7 +61,7 @@ class LLMStep:
     kind: ClassVar[str] = "llm"
     call_id: str
     seq: int = 0
-    # 调用角色：intent/hyde/summary 由调用点 tags 声明（trace_role: 前缀），空串即 agent 主体调用
+    # 调用角色：hyde/summary 由调用点 tags 声明（trace_role: 前缀），空串即助手主体调用
     role: str = ""
     # 所属工具步的 call_id（工具内部发起的调用）；顶层调用为 None——不是框架 run 的父 id
     parent_id: str | None = None
@@ -163,18 +163,13 @@ class RequestMetrics:
     request_id: str
     session_id: str = ""
     query: str = ""
-    # —— 意图路由（understand_query 前置节点写入）——
-    intent: str = ""
-    intent_source: str = ""
-    # None=意图识别没跑成（走异常兜底），0.0=判得出但置信度极低
-    intent_confidence: float | None = None
     # —— 回答与异常 ——
     answer_content: str = ""
     error_type: str | None = None
     # —— 逐次留痕：LLM 调用与工具执行按发起顺序同列一条时间线（LLM 侧由回调 append，
     # 工具侧由 mark_tool 的宿主工具步承载），完成事件乱序不影响阅读（seq 是发起序）——
     steps: list[LLMStep | ToolStep] = field(default_factory=list)
-    # —— 阶段耗时：请求级阶段（总耗时/首事件/首 token/intent/embedding/模型加载）；
+    # —— 阶段耗时：请求级阶段（总耗时/首事件/首 token/embedding/模型加载）；
     # 工具内部阶段（hyde/rerank 等）由 mark_stage 路由进对应工具步的 meta.phases，不在此处 ——
     stage_ms: dict[str, float] = field(default_factory=dict)
     # —— LLM 用量聚合：总 token 由 prompt + completion 现算，不单独落字段（服务端 total 就是二者之和，
@@ -218,9 +213,6 @@ class RequestMetrics:
             "query": self.query,
             "answer_content": self.answer_content,
             "retrieved_chunk_ids": self.retrieved_chunk_ids,
-            "intent": self.intent,
-            "intent_source": self.intent_source,
-            "intent_confidence": self.intent_confidence,
             "stage_ms": {k: round(v, 2) for k, v in self.stage_ms.items()},
             "llm_calls": self.llm_calls,
             "prompt_tokens": self.prompt_tokens,

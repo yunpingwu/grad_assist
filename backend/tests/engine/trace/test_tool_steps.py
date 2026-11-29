@@ -147,7 +147,7 @@ def test_stage_inside_tool_lands_in_tool_step_phases() -> None:
 
 
 def test_stage_outside_tool_stays_request_level() -> None:
-    """工具之外的阶段（总耗时/intent 等）仍落请求级 stage_ms，读数口径不变。"""
+    """工具之外的阶段（总耗时/压缩等）仍落请求级 stage_ms，读数口径不变。"""
 
     @tool
     async def plain() -> str:
@@ -156,12 +156,12 @@ def test_stage_outside_tool_stays_request_level() -> None:
 
     async def _run() -> None:
         await plain.ainvoke({})
-        async with astage("intent_ms"):
+        async with astage("compaction_ms"):
             await asyncio.sleep(0.005)
 
     metrics = start_request("s1", "q")
     asyncio.run(_run())
-    assert metrics.stage_ms["intent_ms"] > 0
+    assert metrics.stage_ms["compaction_ms"] > 0
     step = _tool_steps(llm_usage.get_handler())[0]
     assert "phases" not in step.meta
     end_request()

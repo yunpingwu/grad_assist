@@ -9,11 +9,11 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.web.api.knowledge import router as knowledge_router
+from app.web.api.ingest.knowledge import router as knowledge_router
 from app.web.core.dependencies import get_current_user_id, get_knowledge_service, verify_csrf
 from app.web.exceptions.handlers import register_exception_handlers
-from app.web.services import knowledge as knowledge_service_module
-from app.web.services.knowledge import KnowledgeService
+from app.web.services.ingest import KnowledgeService
+from app.web.services.ingest import knowledge as knowledge_service_module
 from tests.web.fakes import FakeKnowledgeRepository
 
 
