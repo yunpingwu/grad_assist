@@ -1,31 +1,34 @@
-"""Milvus 客户端：连接、集合/索引管理与通用读写检索。
+"""Milvus 连接与通用读写：只保留客户端生命周期和 schema 无关的操作。
 
-教材注册表、集合名分配等领域逻辑见 ``app/engine/retrieval/store.py``。
+知识库 collection 的字段/索引定义在 ``engine.ingestion.utils.knowledge_store``；
+教材注册表与集合名等领域逻辑见 ``app/engine/retrieval/store.py``。
 """
 
-from pymilvus import (
-    CollectionSchema,
-    DataType,
-    FieldSchema,
-    MilvusClient,
-)
-from pymilvus.milvus_client.index import IndexParams
+import threading
+
+from pymilvus import MilvusClient
 
 from app.engine.config import milvus_config
 from app.engine.core import logger
 
-EMBEDDING_DIM = 1024
-
 _client: MilvusClient | None = None
+_client_lock = threading.Lock()
 
 
 def get_client() -> MilvusClient:
-    """延迟初始化全局 MilvusClient 单例。"""
+    """延迟初始化进程级 MilvusClient 单例（公共访问器）。
+
+    ``_client`` 是实现细节；外部只通过本函数或通用存储函数使用连接。
+    双检锁保证多线程首次并发调用不会创建多个客户端。
+    """
     global _client
-    if _client is None:
-        token = milvus_config.token or None
-        _client = MilvusClient(uri=milvus_config.uri, token=token)
-        logger.info(f"Milvus 已连接: {milvus_config.uri}")
+    if _client is not None:
+        return _client
+    with _client_lock:
+        if _client is None:
+            token = milvus_config.token or None
+            _client = MilvusClient(uri=milvus_config.uri, token=token)
+            logger.info(f"Milvus 已连接: {milvus_config.uri}")
     return _client
 
 
@@ -38,12 +41,13 @@ def connect_milvus() -> None:
 
 
 def disconnect_milvus() -> None:
-    """断开 Milvus。"""
+    """断开 Milvus（幂等）。"""
     global _client
-    if _client is not None:
-        _client.close()
-        _client = None
-        logger.info("Milvus 已断开")
+    with _client_lock:
+        if _client is not None:
+            _client.close()
+            _client = None
+            logger.info("Milvus 已断开")
 
 
 # ── 数据集合管理 ──────────────────────────────────────────────
@@ -51,60 +55,6 @@ def disconnect_milvus() -> None:
 
 def collection_exists(collection_name: str) -> bool:
     return get_client().has_collection(collection_name)
-
-
-def create_collection(collection_name: str) -> None:
-    """创建教材 collection，含 dense + sparse 向量字段"""
-    if collection_exists(collection_name):
-        logger.info(f"集合 {collection_name} 已存在，跳过创建")
-        return
-
-    fields = [
-        FieldSchema(name="id", dtype=DataType.VARCHAR, is_primary=True, max_length=256),
-        FieldSchema(name="text", dtype=DataType.VARCHAR, max_length=65535),
-        FieldSchema(name="embedding", dtype=DataType.FLOAT_VECTOR, dim=EMBEDDING_DIM),
-        FieldSchema(name="sparse_embedding", dtype=DataType.SPARSE_FLOAT_VECTOR),
-        FieldSchema(name="block_type", dtype=DataType.VARCHAR, max_length=20),
-        FieldSchema(name="textbook_name", dtype=DataType.VARCHAR, max_length=255),
-        FieldSchema(name="chapter", dtype=DataType.VARCHAR, max_length=255),
-        FieldSchema(name="section", dtype=DataType.VARCHAR, max_length=255),
-        FieldSchema(name="chunk_index", dtype=DataType.INT64),
-        FieldSchema(name="total_chunks", dtype=DataType.INT64),
-        FieldSchema(name="metadata_json", dtype=DataType.VARCHAR, max_length=65535),
-    ]
-    schema = CollectionSchema(fields, description="教材知识库")
-    get_client().create_collection(collection_name, schema=schema)
-    logger.info(f"集合 {collection_name} 创建成功")
-
-
-def create_indexes(collection_name: str) -> None:
-    """为 dense 向量和标量字段建索引"""
-    client = get_client()
-
-    params = IndexParams()
-    # dense 向量索引
-    params.add_index(
-        field_name="embedding",
-        index_type="IVF_FLAT",
-        metric_type="COSINE",
-        index_name="idx_embedding",
-        params={"nlist": 128},
-    )
-    # sparse 向量索引（Milvus 自动选择 SPARSE_INVERTED_INDEX）
-    params.add_index(
-        field_name="sparse_embedding",
-        index_type="SPARSE_INVERTED_INDEX",
-        metric_type="IP",
-        index_name="idx_sparse",
-        params={"drop_ratio_build": 0.2},
-    )
-    # 标量索引
-    params.add_index(field_name="block_type", index_type="TRIE", index_name="idx_block_type")
-    params.add_index(field_name="textbook_name", index_type="TRIE", index_name="idx_textbook_name")
-
-    client.create_index(collection_name, params)
-    client.load_collection(collection_name)
-    logger.info(f"集合 {collection_name} 索引创建完成，已加载到内存")
 
 
 def load_collection(collection_name: str) -> None:
@@ -117,22 +67,77 @@ def list_indexes(collection_name: str) -> list[str]:
     return get_client().list_indexes(collection_name)
 
 
-def batch_insert(collection_name: str, rows: list[dict]) -> int:
-    """批量插入，返回实际插入行数"""
+def batch_insert(collection_name: str, rows: list[dict], *, flush: bool = True) -> int:
+    """批量插入，返回实际插入行数。"""
     if not rows:
         return 0
     client = get_client()
     result = client.insert(collection_name, rows)
-    client.flush(collection_name)
+    if flush:
+        client.flush(collection_name)
     count = int(result.get("insert_count", len(rows)))
     logger.info(f"插入 {count} 行")
     return count
 
 
-def truncate_collection(collection_name: str) -> None:
-    """清空集合数据（保留 schema 与索引），用于未登记教材的重入。"""
-    get_client().truncate_collection(collection_name)
-    logger.info(f"集合 {collection_name} 已清空（truncate）")
+def flush_collection(collection_name: str) -> None:
+    get_client().flush(collection_name)
+
+
+def delete_by_expr(collection_name: str, expr: str) -> None:
+    if not expr:
+        return
+    get_client().delete(collection_name, filter=expr)
+    logger.info(f"集合 {collection_name} 已按条件删除: {expr}")
+
+
+def _field_counts(collection_name: str, field: str) -> dict[str, int]:
+    """扫描标量字段并统计每个值出现次数；一次扫描供 distinct/count 复用。
+
+    不用 query_iterator：它偶尔拿不到 mvccTs，刚 flush 的数据会漏读；普通 query
+    带 limit/offset 分批更稳。单批 16384 是 Milvus 常见上限。
+    """
+    if not collection_exists(collection_name):
+        return {}
+    client = get_client()
+    counts: dict[str, int] = {}
+    batch_size = 16384
+    offset = 0
+    while True:
+        rows = client.query(
+            collection_name,
+            filter="",
+            output_fields=[field],
+            limit=batch_size,
+            offset=offset,
+            timeout=10,
+        )
+        for row in rows:
+            value = str(row.get(field) or "")
+            if value:
+                counts[value] = counts.get(value, 0) + 1
+        if len(rows) < batch_size:
+            break
+        offset += batch_size
+        if offset >= batch_size * 16:
+            logger.warning(f"分字段扫描达到分批上限，可能截断: {collection_name}")
+            break
+    return counts
+
+
+def distinct_values(collection_name: str, field: str) -> set[str]:
+    """按指定标量字段去重并返回全部值；KB 的 doc_id 集合用本函数。"""
+    return set(_field_counts(collection_name, field))
+
+
+def count_by_field(collection_name: str, field: str) -> dict[str, int]:
+    """按标量字段分组计数；KB 用 ``field="doc_id"`` 同时得到文档集合与分块数。"""
+    return _field_counts(collection_name, field)
+
+
+def count_distinct(collection_name: str, field: str) -> int:
+    """按指定标量字段去重计数；保留给只需要计数的调用方。"""
+    return len(distinct_values(collection_name, field))
 
 
 def drop_collection(collection_name: str) -> None:

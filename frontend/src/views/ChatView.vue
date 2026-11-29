@@ -6,7 +6,7 @@
  * - 右侧：消息流 + 输入框；答案支持 markdown 图片引用（![]() → <img>）与换行
  * - 历史限制：后端只返回最近 50 轮，前端再切片兜底，避免超长会话卡爆渲染
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useDialog, useMessage } from 'naive-ui'
 import { deleteSession, fetchHistory, listFiles, listSessions, readProductFile, streamChat } from '../api/chat'
@@ -26,6 +26,12 @@ const dialog = useDialog()
 /** 教材完整名（路由 query 传入，与后端过滤/检索精确匹配） */
 const textbookName = computed(() => {
   const v = route.query.textbook
+  return Array.isArray(v) ? v[0] ?? '' : v ?? ''
+})
+
+/** 从知识库左侧「最近对话」进入时带上的会话 id；普通入口为空 */
+const sessionFromQuery = computed(() => {
+  const v = route.query.session
   return Array.isArray(v) ? v[0] ?? '' : v ?? ''
 })
 
@@ -234,6 +240,15 @@ function startNewSession(): void {
   inputEl.value?.focus()
 }
 
+/** 顶栏「新建会话」：同时清掉 URL 上的 session，刷新后不会再回到旧会话 */
+function startFreshSession(): void {
+  startNewSession()
+  if (!route.query.session) return
+  const query = { ...route.query }
+  delete query.session
+  void router.replace({ name: 'chat', query })
+}
+
 /** 删除单个历史会话（垃圾桶按钮）；先用确认弹窗二次确认，删的是当前会话则重置为新会话 */
 function removeSession(sessionId: string): void {
   if (deletingId.value) return
@@ -281,7 +296,7 @@ async function openSession(sessionId: string): Promise<void> {
           content: m.content,
           error: false,
           html: m.role === 'assistant' ? renderMarkdown(m.content) : undefined,
-          steps: m.role === 'assistant' ? (m.steps ?? toLegacySteps(m.tools)) : [],
+          steps: m.role === 'assistant' ? (m.steps ?? []) : [],
         }),
       )
     if (!messages.value.length) messages.value.push({ role: 'assistant', content: WELCOME, html: renderMarkdown(WELCOME) })
@@ -293,11 +308,6 @@ async function openSession(sessionId: string): Promise<void> {
     inputEl.value?.focus()
     void loadProducts()
   }
-}
-
-/** 兼容旧接口（只有 tools 无 steps）时把工具结果平铺成时间线 */
-function toLegacySteps(tools?: Array<{ name: string; content: string }>): StepItem[] {
-  return (tools ?? []).map((t) => ({ type: 'tool' as const, name: t.name, content: t.content }))
 }
 
 /** 图片加载失败时隐藏（不再显示裂图图标），并补一个占位提示。
@@ -548,13 +558,42 @@ function submitNewModel(): void {
   modelMenuOpen.value = false
 }
 
+/** 首屏：先载会话列表，再按 URL 的 session 打开旧会话（知识库侧栏入口） */
+async function bootstrapSessions(): Promise<void> {
+  await loadSessions()
+  if (sessionFromQuery.value && sessionFromQuery.value !== currentSessionId.value) {
+    await openSession(sessionFromQuery.value)
+  }
+}
+
+// 同一个 ChatView 实例内切换知识库 / 会话（左侧栏最近对话）时不重建组件：
+// textbook 变了就重置消息并重拉列表；session 变了就加载对应历史。
+watch([textbookName, sessionFromQuery], async ([name, sessionId], [previousName]) => {
+  if (!name) return
+  if (name !== previousName) {
+    studyStore.setTextbook(name)
+    startNewSession()
+    await loadSessions()
+  }
+  if (sessionId && sessionId !== currentSessionId.value) await openSession(sessionId)
+})
+
+// 全局侧栏的「新对话」在 ChatView 实例内只改 query.new，不重建组件；
+// 监听时间戳触发一次全新会话，并清掉旧 session。
+watch(
+  () => route.query.new,
+  (value) => {
+    if (value) startFreshSession()
+  },
+)
+
 onMounted(() => {
   // 锁定视口：整页不随对话增长，仅消息区滚动（离开页面时解锁，见 onBeforeUnmount）
   document.body.classList.add('chat-locked')
   modelsStore.init() // 加载模型偏好（若尚未在应用挂载时初始化）
-  studyStore.setTextbook(textbookName.value) // 记录当前教材，供全局引用
-  startNewSession() // 点击教材进入 = 自动新会话
-  void loadSessions() // 左侧列表自动出现
+  studyStore.setTextbook(textbookName.value)
+  startNewSession() // 新入口默认空会话；URL 带 session 时随后打开历史
+  void bootstrapSessions()
   startProductsPolling() // 产物轮询，流式生成中自动刷新
   document.addEventListener('click', onDocClick) // 点模型菜单外部时收起
 })
@@ -575,9 +614,9 @@ onBeforeUnmount(() => {
   <main class="chat-page">
     <!-- 顶栏 -->
     <header class="topbar">
-      <button class="back" @click="router.push('/')">← 返回书架</button>
+      <button class="back" @click="router.push('/knowledge')">← 知识库</button>
       <h1 class="book-title" :title="textbookName">{{ displayName }}</h1>
-      <button class="new-session" @click="startNewSession">＋ 新建会话</button>
+      <button class="new-session" @click="startFreshSession">＋ 新建会话</button>
     </header>
 
     <!-- 三栏主体：会话列表 → 对话区 → 最右产物文件列（当前对话生成资料） -->
@@ -853,47 +892,47 @@ onBeforeUnmount(() => {
 <style scoped>
 .chat-page {
   flex: 1;
-  width: 98%; /* 左右各留 1% */
+  width: 100%;
   max-width: none;
   margin: 0 auto;
-  padding: clamp(20px, 4vw, 40px) 0 32px;
+  padding: 22px 26px 24px;
   display: flex;
   flex-direction: column;
   min-height: 0;
-  animation: rise 0.6s var(--ease-out) both;
+  animation: rise 0.4s var(--ease-out) both;
 }
 
 /* ---------- 顶栏 ---------- */
 .topbar {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   flex-wrap: wrap;
-  padding: 0 clamp(16px, 3vw, 40px) 18px;
-  border-bottom: 2px solid var(--ink);
-  margin-bottom: 20px;
+  padding: 0 2px 15px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 16px;
 }
 
 .back {
-  border: 1px solid var(--line);
-  background: var(--surface);
+  border: 1px solid transparent;
+  background: var(--paper);
   color: var(--ink-2);
-  font-size: 12px;
-  padding: 8px 14px;
-  border-radius: var(--radius);
-  transition: color 0.2s var(--ease-out), border-color 0.2s var(--ease-out);
+  font-size: 13px;
+  padding: 7px 11px;
+  border-radius: 7px;
+  transition: color 0.2s var(--ease-out), background 0.2s var(--ease-out);
 }
 
 .back:hover {
-  color: var(--accent);
-  border-color: var(--accent);
+  color: var(--ink);
+  background: var(--paper-deep);
 }
 
 .book-title {
   font-family: var(--font-display);
-  font-weight: 900;
-  font-size: clamp(1.4rem, 3.4vw, 1.9rem);
-  letter-spacing: 0.04em;
+  font-weight: 700;
+  font-size: 19px;
+  letter-spacing: -0.02em;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -903,18 +942,18 @@ onBeforeUnmount(() => {
 .new-session {
   margin-left: auto;
   border: 1px solid var(--accent);
-  background: none;
-  color: var(--accent);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  letter-spacing: 0.08em;
-  padding: 8px 14px;
-  border-radius: var(--radius);
-  transition: color 0.2s var(--ease-out), background 0.2s var(--ease-out);
+  background: var(--accent);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 7px 13px;
+  border-radius: 7px;
+  transition: background 0.2s var(--ease-out), border-color 0.2s var(--ease-out);
 }
 
 .new-session:hover {
-  background: var(--accent-soft);
+  background: var(--accent-deep);
+  border-color: var(--accent-deep);
 }
 
 /* ---------- 两栏布局 ---------- */
@@ -922,7 +961,7 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   display: flex;
-  gap: 24px;
+  gap: 18px;
 }
 
 /* ---------- 最右产物文件列 ---------- */
@@ -966,7 +1005,7 @@ onBeforeUnmount(() => {
   background: none;
   border: none;
   color: var(--ink-3);
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1;
   cursor: pointer;
 }
@@ -991,7 +1030,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--line);
   border-radius: 4px;
   color: var(--ink-2);
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1;
   cursor: pointer;
   padding: 0;
@@ -1036,7 +1075,7 @@ onBeforeUnmount(() => {
   flex: 1;
   min-width: 0;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-2);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1048,7 +1087,7 @@ onBeforeUnmount(() => {
   border: none;
   color: var(--ink-3);
   cursor: pointer;
-  font-size: 12px;
+  font-size: 13px;
   padding: 0 2px;
 }
 
@@ -1064,7 +1103,7 @@ onBeforeUnmount(() => {
   background: var(--paper-deep);
   border: 1px solid var(--line);
   border-radius: 4px;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
@@ -1073,10 +1112,10 @@ onBeforeUnmount(() => {
 
 /* ---------- 左侧会话列表 ---------- */
 .session-list {
-  width: 240px;
+  width: 232px;
   flex-shrink: 0;
   border-right: 1px solid var(--line);
-  padding-right: 14px;
+  padding-right: 13px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -1084,31 +1123,31 @@ onBeforeUnmount(() => {
 
 .list-head {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
-  font-family: var(--font-mono);
+  align-items: center;
+  gap: 7px;
   font-size: 13px;
-  letter-spacing: 0.24em;
-  color: var(--ink-3);
+  font-weight: 600;
+  color: var(--ink-2);
   padding-bottom: 10px;
   border-bottom: 1px solid var(--line);
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .list-count {
-  font-size: 10px;
-  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-3);
 }
 
 .list-empty {
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.8;
   color: var(--ink-3);
   padding: 8px 0;
 }
 
 .list-error {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--bad);
   padding: 8px 0;
 }
@@ -1125,12 +1164,12 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: stretch;
   border-left: 2px solid transparent;
-  border-radius: 2px;
+  border-radius: 7px;
   transition: background 0.2s var(--ease-out), border-color 0.2s var(--ease-out);
 }
 
 .session-row:hover {
-  background: var(--paper-deep);
+  background: var(--paper);
 }
 
 .session-row.active {
@@ -1144,14 +1183,14 @@ onBeforeUnmount(() => {
   text-align: left;
   background: none;
   border: none;
-  padding: 10px 4px 10px 10px;
+  padding: 9px 4px 9px 9px;
 }
 
 .session-preview {
   display: block;
-  font-size: 15px;
+  font-size: 13.5px;
   line-height: 1.6;
-  color: var(--ink);
+  color: var(--ink-2);
   /* 单行截断：一行放不下直接省略，不占两行，给主对话留空间 */
   white-space: nowrap;
   overflow: hidden;
@@ -1160,6 +1199,7 @@ onBeforeUnmount(() => {
 
 .session-row.active .session-preview {
   color: var(--accent-deep);
+  font-weight: 600;
 }
 
 /* 垃圾桶按钮（默认弱化，hover 变红） */
@@ -1195,9 +1235,9 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  margin-top: 6px;
+  margin-top: 5px;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--ink-3);
 }
 
@@ -1211,7 +1251,7 @@ onBeforeUnmount(() => {
 
 .history-loading {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
   padding: 8px 4px;
 }
@@ -1220,17 +1260,17 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 8px 4px 24px;
+  padding: 10px 4px 22px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
 }
 
 .message {
   display: flex;
-  gap: 12px;
+  gap: 10px;
   align-items: flex-start;
-  animation: rise 0.35s var(--ease-out) both;
+  animation: rise 0.3s var(--ease-out) both;
 }
 
 .message.user {
@@ -1238,16 +1278,22 @@ onBeforeUnmount(() => {
 }
 
 .msg-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 27px;
+  height: 27px;
   flex-shrink: 0;
-  margin-top: 8px;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  letter-spacing: 0.2em;
+  margin-top: 4px;
+  border-radius: 8px;
+  background: var(--paper);
   color: var(--ink-3);
-  writing-mode: vertical-rl;
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
 }
 
 .message.user .msg-label {
+  background: var(--accent-soft);
   color: var(--accent);
 }
 
@@ -1258,22 +1304,22 @@ onBeforeUnmount(() => {
   /* 兜底：任何内容（图片/长串）都不越出气泡边界 */
   overflow: hidden;
   max-width: min(80%, 760px);
-  padding: 16px 20px;
-  border-radius: 4px;
-  line-height: 1.85;
-  font-size: 17px;
+  padding: 13px 16px;
+  border-radius: 11px;
+  line-height: 1.8;
+  font-size: 15.5px;
   word-break: break-word;
 }
 
 .message.assistant .msg-bubble {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  box-shadow: 0 1px 0 rgba(33, 29, 22, 0.04), 0 12px 28px -20px rgba(33, 29, 22, 0.35);
+  background: var(--paper);
+  border: 1px solid transparent;
 }
 
 .message.user .msg-bubble {
   background: var(--accent);
   color: #fff;
+  border-top-right-radius: 4px;
 }
 
 /* ---------- 工具调用折叠区 ---------- */
@@ -1286,7 +1332,7 @@ onBeforeUnmount(() => {
 
 .tool-log summary {
   cursor: pointer;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-2);
   user-select: none;
 }
@@ -1300,7 +1346,7 @@ onBeforeUnmount(() => {
 }
 
 .step-tag {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-3);
   background: var(--paper-deep);
   border: 1px solid var(--line);
@@ -1309,7 +1355,7 @@ onBeforeUnmount(() => {
 }
 
 .tool-name {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--accent);
   background: var(--accent-soft);
   border: 1px solid var(--line);
@@ -1325,7 +1371,7 @@ onBeforeUnmount(() => {
   background: var(--paper-deep);
   border: 1px solid var(--line);
   border-radius: 4px;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
@@ -1369,7 +1415,7 @@ onBeforeUnmount(() => {
 .stage-indicator {
   padding: 6px 4px 0;
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: 14px;
   letter-spacing: 0.08em;
   color: var(--accent);
   animation: rise 0.3s var(--ease-out) both;
@@ -1390,7 +1436,7 @@ onBeforeUnmount(() => {
 }
 
 .confirm-msg {
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1.6;
   color: var(--ink);
 }
@@ -1403,7 +1449,7 @@ onBeforeUnmount(() => {
 
 .confirm-btn {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   letter-spacing: 0.1em;
   padding: 7px 16px;
   border-radius: 999px;
@@ -1454,7 +1500,7 @@ onBeforeUnmount(() => {
   gap: 8px;
   margin: 0 0 4px;
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: 14px;
   letter-spacing: 0.12em;
   color: var(--ink);
 }
@@ -1469,7 +1515,7 @@ onBeforeUnmount(() => {
 
 .clarify-error {
   margin: 0 0 8px;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.6;
   color: var(--bad);
   background: var(--bad-soft);
@@ -1486,7 +1532,7 @@ onBeforeUnmount(() => {
 
 .clarify-q-text {
   margin: 0 0 6px;
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1.7;
   color: var(--ink);
 }
@@ -1504,7 +1550,7 @@ onBeforeUnmount(() => {
   padding: 6px 12px;
   border: 1px solid var(--line);
   border-radius: 999px;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--ink-2);
   cursor: pointer;
   transition: color 0.2s var(--ease-out), border-color 0.2s var(--ease-out), background 0.2s var(--ease-out);
@@ -1536,7 +1582,7 @@ onBeforeUnmount(() => {
   background: var(--paper);
   color: var(--ink);
   font-family: inherit;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.6;
   outline: none;
   transition: border-color 0.2s var(--ease-out);
@@ -1555,7 +1601,7 @@ onBeforeUnmount(() => {
 }
 
 .clarify-tip {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-3);
   line-height: 1.6;
 }
@@ -1567,13 +1613,15 @@ onBeforeUnmount(() => {
   gap: 4px;
   border: 1px solid var(--line);
   background: var(--surface);
-  border-radius: 14px;
-  padding: 12px 14px 8px;
-  transition: border-color 0.25s var(--ease-out);
+  border-radius: 13px;
+  padding: 11px 13px 8px;
+  box-shadow: 0 8px 24px -20px rgba(17, 17, 22, 0.35);
+  transition: border-color 0.25s var(--ease-out), box-shadow 0.25s var(--ease-out);
 }
 
 .composer:focus-within {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .input {
@@ -1583,7 +1631,7 @@ onBeforeUnmount(() => {
   background: none;
   color: var(--ink);
   font-family: inherit;
-  font-size: 16px;
+  font-size: 15.5px;
   line-height: 1.7;
   padding: 4px 2px;
   outline: none;
@@ -1621,7 +1669,7 @@ onBeforeUnmount(() => {
   background: var(--surface);
   color: var(--ink-2);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   padding: 7px 12px;
   border-radius: 999px;
   cursor: pointer;
@@ -1651,7 +1699,7 @@ onBeforeUnmount(() => {
 }
 
 .model-caret {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--ink-3);
 }
 
@@ -1664,7 +1712,7 @@ onBeforeUnmount(() => {
   background: var(--surface);
   color: var(--ink-3);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   padding: 7px 12px;
   border-radius: 999px;
   cursor: pointer;
@@ -1724,7 +1772,7 @@ onBeforeUnmount(() => {
 
 .model-menu-title {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   letter-spacing: 0.1em;
   color: var(--ink-3);
 }
@@ -1733,7 +1781,7 @@ onBeforeUnmount(() => {
   border: none;
   background: transparent;
   color: var(--ink-3);
-  font-size: 12px;
+  font-size: 13px;
   cursor: pointer;
   padding: 2px 6px;
 }
@@ -1774,7 +1822,7 @@ onBeforeUnmount(() => {
 }
 
 .model-option-label {
-  font-size: 13px;
+  font-size: 14px;
   color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1783,7 +1831,7 @@ onBeforeUnmount(() => {
 
 .model-option-sub {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1793,7 +1841,7 @@ onBeforeUnmount(() => {
 .model-option-del {
   flex-shrink: 0;
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: 12px;
   padding: 2px 6px;
   border-radius: 3px;
 }
@@ -1822,7 +1870,7 @@ onBeforeUnmount(() => {
 }
 
 .model-field > span {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
@@ -1833,7 +1881,7 @@ onBeforeUnmount(() => {
   background: var(--surface);
   color: var(--ink);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   outline: none;
   transition: border-color 0.2s var(--ease-out);
 }
@@ -1844,7 +1892,7 @@ onBeforeUnmount(() => {
 
 .model-error {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--bad);
 }
 
@@ -1853,7 +1901,7 @@ onBeforeUnmount(() => {
   background: var(--accent);
   color: #fff;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   letter-spacing: 0.08em;
   padding: 8px 0;
   border-radius: var(--radius);
@@ -1872,11 +1920,10 @@ onBeforeUnmount(() => {
   border: none;
   background: var(--accent);
   color: #fff;
-  font-family: var(--font-mono);
-  font-size: 13px;
-  letter-spacing: 0.1em;
-  padding: 9px 18px;
-  border-radius: 999px;
+  font-size: 13.5px;
+  font-weight: 600;
+  padding: 8px 15px;
+  border-radius: 8px;
   white-space: nowrap;
   transition: background 0.25s var(--ease-out), transform 0.25s var(--ease-out);
 }
@@ -1975,8 +2022,8 @@ body.chat-locked .app {
    匹配不到，会导致图片等按原始尺寸渲染而溢出/被裁切。
    统一挂在 .chat-page 下避免影响其他页面。 */
 .chat-page .markdown-body {
-  line-height: 1.85;
-  font-size: 17px;
+  line-height: 1.8;
+  font-size: 15.5px;
   word-break: break-word;
   color: var(--ink);
 }
@@ -2109,7 +2156,7 @@ body.chat-locked .app {
 .chat-page .msg-img-fallback {
   display: inline-block;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-3);
   padding: 4px 0;
 }

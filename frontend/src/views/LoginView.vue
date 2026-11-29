@@ -177,13 +177,13 @@ async function submit(): Promise<void> {
   color: var(--surface);
   font-family: var(--font-display);
   font-weight: 900;
-  font-size: 20px;
+  font-size: 21px;
   transform: rotate(-4deg);
 }
 
 .auth-brand h1 {
   font-family: var(--font-display);
-  font-size: 22px;
+  font-size: 23px;
   font-weight: 900;
   letter-spacing: 0.02em;
 }
@@ -191,7 +191,7 @@ async function submit(): Promise<void> {
 .auth-sub {
   margin-top: 6px;
   color: var(--ink-2);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.6;
 }
 
@@ -207,7 +207,7 @@ async function submit(): Promise<void> {
 
 .field span {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   letter-spacing: 0.08em;
   color: var(--ink-2);
 }
@@ -220,7 +220,7 @@ async function submit(): Promise<void> {
   background: var(--paper);
   color: var(--ink);
   font-family: var(--font-body);
-  font-size: 14px;
+  font-size: 15px;
   outline: none;
   transition: border-color 0.2s var(--ease-out), background 0.2s var(--ease-out);
 }
@@ -236,7 +236,7 @@ async function submit(): Promise<void> {
   border-radius: var(--radius);
   background: var(--bad-soft);
   color: var(--bad);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.5;
 }
 
@@ -248,7 +248,7 @@ async function submit(): Promise<void> {
   background: var(--accent);
   color: #fff;
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: 14px;
   letter-spacing: 0.08em;
   transition: background 0.2s var(--ease-out), transform 0.2s var(--ease-out);
 }
@@ -267,14 +267,14 @@ async function submit(): Promise<void> {
   margin-top: 20px;
   text-align: center;
   color: var(--ink-2);
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .auth-switch button {
   border: none;
   background: transparent;
   color: var(--accent);
-  font-size: 13px;
+  font-size: 14px;
   padding: 0 2px;
 }
 

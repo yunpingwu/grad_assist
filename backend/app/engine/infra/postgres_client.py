@@ -120,18 +120,6 @@ def get_textbook_pool() -> AsyncConnectionPool:
     return _textbook_pool
 
 
-async def list_thread_ids(prefix: str) -> list[str]:
-    """列出 study schema 中以 ``prefix`` 开头的 thread_id（会话列表用）。
-
-    用 ``left(thread_id, n) = prefix`` 而不是 LIKE，避免 user_id 里的 ``%``/``_``
-    被当成通配符。
-    """
-    schema = _schema_name(postgres_config.study_schema)
-    async with get_study_pool().connection() as conn:
-        async with conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(
-                f'SELECT DISTINCT thread_id FROM "{schema}".checkpoints WHERE left(thread_id, %s) = %s',
-                (len(prefix), prefix),
-            )
-            rows = await cur.fetchall()
-    return [str(row["thread_id"]) for row in rows]
+def study_schema() -> str:
+    """校验并返回对话图 schema 名；业务查询用它拼受限标识符。"""
+    return _schema_name(postgres_config.study_schema)

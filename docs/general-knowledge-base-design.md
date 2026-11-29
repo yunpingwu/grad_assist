@@ -3,7 +3,11 @@
 > 状态: 设计中(未实现) · 日期: 2026-11-01
 > 目标: 把现有「教材专用、PDF 专用、目录页 + 人工偏移」的摄入链路，改造成「任意文档 → 统一 IR → 策略路由 → KB 级索引」的通用知识库；同时用 PG 用户表 + 浏览器服务端 session 建立真实身份，定义 User / KnowledgeBase / Document / Collection 的划分规则，保证多用户、多主题下检索范围可控，数据可删、可重灌、可评测。
 
-> 2026-11-02 落地进度：Phase 0.5（PG 用户表 + 浏览器 session + 后端路由鉴权 + 前端登录）**已实现**，见 `backend/app/web/` 的分层结构与 `backend/app/engine/infra/db.py`；密码用 bcrypt（自带盐），异常集中在 `app/web/exceptions/`，认证按 models / repo / services / core 分层。前端用 Pinia auth store：浏览器只有 HttpOnly session cookie，用户与 CSRF 令牌在内存；所有客户端（含评测脚本）都走 session，没有其他令牌通道。KB 模型、IR/策略路由尚未实现。
+> 2026-11-02 落地进度：Phase 0.5（PG 用户表 + 浏览器 session + 后端路由鉴权 + 前端登录）**已实现**，见 `backend/app/web/` 的分层结构与 `backend/app/web/db/postgres.py`；密码用 bcrypt（自带盐），异常集中在 `app/web/exceptions/`，认证按 models / repo / services / core 分层。前端用 Pinia auth store：浏览器只有 HttpOnly session cookie，用户与 CSRF 令牌在内存；所有客户端（含评测脚本）都走 session，没有其他令牌通道。
+>
+> 2026-11-23 落地进度：KB 元数据（PG `knowledge.knowledge_bases` + `/knowledge-bases` CRUD）与 **Web 摄入 P0/P1 基础版**（上传、`knowledge.ingestion_tasks` 任务状态、后台执行、轮询、取消/重试、`document_count` 回写、slowapi 限流、成功任务清理、清空 KB、`kb_reconcile` 对账）**已实现**。模型/仓储/服务在 `web/models|repo|services`，engine 不读写业务表。Milvus 只存 chunk 向量，不再有任何注册表。检索侧仍按 `textbook_name` 查旧 `textbook_registry`，KB collection 尚未接入查询链路；IR/策略路由的详细演进见 `docs/generic-kb-ingestion-research.md`。
+>
+> 2026-11-29 更新：详情页需要展示已添加的文档名，新增最小版 `knowledge.documents`（`doc_id/kb_id/filename/chunk_count/时间戳`），任务结束时按 Milvus 的 doc_id 集合同步；它只是展示用元数据，正文/向量仍以 Milvus 为准。接入本表前入库的历史文档没有文件名可回溯，先以「历史文档 <doc_id>」占位，重新上传同名文件后自动更新。
 
 ---
 
@@ -225,6 +229,8 @@ def search_knowledge_base(user_id: int, kb_id: str, query: str) -> list[Hit]:
 
 **推荐 PostgreSQL 作为控制面**（当前 PG 只用于 checkpoint，新增一个 `knowledge` schema 即可）。Milvus 只做数据面。
 
+> 实现口径（2026-11-29）：已建最小版 `knowledge.documents`，只存展示所需的 `doc_id / kb_id / filename / chunk_count / 时间戳`；没有单文档删除/重解析/预览等生命周期操作。下面的完整 documents 设计仍作为后续文档级能力的参考。
+
 `auth.users` 见 4.7；建表顺序是先 `auth` schema，再 `knowledge` schema。
 
 ```sql
@@ -270,7 +276,7 @@ CREATE TABLE knowledge.documents (
 );
 ```
 
-最小改动版本可以继续用 Milvus 集合做注册表（`kb_registry` + `document_registry`），但会缺少事务和状态机便利性。推荐 PG。
+最小改动版本可以继续用 Milvus 集合做注册表（`kb_registry` + `document_registry`），但会缺少事务和状态机便利性。**本项目已按 PG 实现**（`backend/app/web/models/knowledge.py`），Milvus 只存 chunk 向量，不建任何注册表。
 
 ### 4.6 隔离、共享与配额
 
@@ -327,7 +333,7 @@ CREATE INDEX idx_sessions_user_id ON auth.sessions(user_id);
 ```
 
 - email 统一小写存储/查询。
-- `password_hash` 用 bcrypt（自带随机盐），不存明文；密码最短 8 位、最长 72 字节（bcrypt 上限，service 层显式拒绝，绝不静默截断）。
+- `password_hash` 用 bcrypt（自带随机盐），不存明文；密码最短 8 位、最长 72 字节（bcrypt 上限，service 层显式拒绝，绝不静默截断）。登录校验对 bcrypt 4 时代被静默截断的旧长密码保留一次「前 72 字节」兼容校验，避免老账号升级后锁死；新注册仍拒绝超长密码。
 - session ID 用 `secrets.token_urlsafe(32)`，只存 SHA-256；CSRF 令牌用 `secrets.token_urlsafe(32)`，与会话一起撤销。
 - 空闲超时（默认 2 小时）与绝对超时（默认 30 天）分开；`last_seen_at` 只在超过续期间隔时更新，避免每请求写库。
 - 过期/撤销的 session 行需要定时清理（例如 `absolute_expires_at < now() - interval '7 days'`）；当前没有调度器，先靠运维脚本，后续再接定时任务。

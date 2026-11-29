@@ -8,6 +8,7 @@
 import DOMPurify from 'dompurify'
 import katex from 'katex'
 import { marked } from 'marked'
+import { API_BASE_URL } from '../api/http'
 
 // gfm：表格/删除线等；breaks：单个换行 → <br>，保持与旧纯文本观感一致
 marked.use({ gfm: true, breaks: true })
@@ -59,6 +60,14 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   if (node.tagName === 'A') {
     node.setAttribute('target', '_blank')
     node.setAttribute('rel', 'noopener noreferrer')
+  }
+  if (node.tagName === 'IMG') {
+    const src = node.getAttribute('src') ?? ''
+    // 知识库图片由后端受保护路由提供；开发期前后端分端口，需补 API 源。
+    // 其余图片（旧教材 MinIO 绝对 URL、外部链接）保持原样。
+    if (src.startsWith('/kb-images/')) {
+      node.setAttribute('src', `${API_BASE_URL.replace(/\/$/, '')}${src}`)
+    }
   }
 })
 

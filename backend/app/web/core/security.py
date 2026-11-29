@@ -27,8 +27,22 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, password_hash: str) -> bool:
+    """校验密码；兼容历史长密码。
+
+    当前注册接口会拒绝 >72 字节的密码，但 bcrypt 4 及更早版本在入库时会静默截断。
+    旧账号如果当年用了长密码，升级到 bcrypt 5 后 `checkpw` 会直接拒收；这里按
+    bcrypt 的历史语义，用前 72 字节再校验一次，避免老账号永久锁死。
+    """
+    raw = password.encode("utf-8")
+    if len(raw) <= BCRYPT_MAX_PASSWORD_BYTES:
+        candidates = (raw,)
+    else:
+        candidates = (raw[:BCRYPT_MAX_PASSWORD_BYTES],)
     try:
-        return bcrypt.checkpw(password_bytes(password), password_hash.encode("utf-8"))
+        return any(
+            bcrypt.checkpw(candidate, password_hash.encode("utf-8"))
+            for candidate in candidates
+        )
     except (ValueError, TypeError):
         # 非法哈希/超长密码都按验证失败处理，不把内部异常抛给调用方
         return False

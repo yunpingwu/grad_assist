@@ -171,6 +171,42 @@ class AuthSettings(BaseSettings):
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
 
+class KnowledgeSettings(BaseSettings):
+    """知识库上传与摄入任务限制。
+
+    单文件上限对齐 MinerU 的 200MB 单包限制；总上限是单次任务所有文件的合计。
+    """
+
+    model_config = SettingsConfigDict(extra="ignore")
+
+    upload_max_files: int = Field(default=50, gt=0, validation_alias="KNOWLEDGE_UPLOAD_MAX_FILES")
+    upload_max_file_mb: int = Field(default=200, gt=0, validation_alias="KNOWLEDGE_UPLOAD_MAX_FILE_MB")
+    upload_max_total_mb: int = Field(default=500, gt=0, validation_alias="KNOWLEDGE_UPLOAD_MAX_TOTAL_MB")
+    # 软配额：防止单用户/单库无限增长；真正的大规模限流仍应放在网关
+    max_bases_per_user: int = Field(default=20, gt=0, validation_alias="KNOWLEDGE_MAX_BASES_PER_USER")
+    max_documents_per_kb: int = Field(
+        default=200, gt=0, validation_alias="KNOWLEDGE_MAX_DOCUMENTS_PER_KB"
+    )
+    # 请求体上限（Content-Length 预检）；上传总量 500MB，留 multipart 开销
+    max_request_mb: int = Field(default=550, gt=0, validation_alias="KNOWLEDGE_MAX_REQUEST_MB")
+
+
+class RateLimitSettings(BaseSettings):
+    """请求限流（slowapi）。
+
+    memory:// 只在本进程内有效；多 worker / 多实例部署要换 redis:// 等共享存储。
+    限流值用 limits 的字符串语法（如 ``10/minute``）。
+    """
+
+    model_config = SettingsConfigDict(extra="ignore")
+
+    enabled: bool = Field(default=True, validation_alias="RATE_LIMIT_ENABLED")
+    storage_uri: str = Field(default="memory://", validation_alias="RATE_LIMIT_STORAGE_URI")
+    login: str = Field(default="10/minute", validation_alias="RATE_LIMIT_LOGIN")
+    upload: str = Field(default="5/minute", validation_alias="RATE_LIMIT_UPLOAD")
+    mutation: str = Field(default="60/minute", validation_alias="RATE_LIMIT_MUTATION")
+
+
 class WebSearchSettings(BaseSettings):
     """百炼 WebSearch MCP 联网搜索配置。"""
 
@@ -246,6 +282,8 @@ class Settings(BaseModel):
     minio: MinioSettings = Field(default_factory=MinioSettings)
     postgres: PostgresSettings = Field(default_factory=PostgresSettings)
     auth: AuthSettings = Field(default_factory=AuthSettings)
+    knowledge: KnowledgeSettings = Field(default_factory=KnowledgeSettings)
+    rate_limit: RateLimitSettings = Field(default_factory=RateLimitSettings)
     web_search: WebSearchSettings = Field(default_factory=WebSearchSettings)
     rerank: RerankSettings = Field(default_factory=RerankSettings)
     budget: BudgetSettings = Field(default_factory=BudgetSettings)

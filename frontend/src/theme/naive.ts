@@ -1,67 +1,61 @@
 import type { GlobalThemeOverrides } from 'naive-ui'
 
 /**
- * Naive UI 纸墨主题：把组件库配色/圆角/字体对齐 styles/main.css 的「纸墨 · 学术档案」色板。
- * 颜色与 CSS 变量保持同源（改主色时需两处同步），组件行为样式全部走 themeOverrides，
- * 不再用 :deep 覆盖内部类。
+ * Naive UI 亮色主题：与 styles/main.css 的白色工作台色板同源。
+ * 主色改成靛蓝，圆角放大到 8px；改主色时两处同步，组件内部不再用 :deep 覆盖。
  */
-export const paperInkTheme: GlobalThemeOverrides = {
+export const appTheme: GlobalThemeOverrides = {
   common: {
-    // 字体：正文与全局一致
     fontFamily:
-      "'Noto Sans SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Microsoft YaHei UI', sans-serif",
+      "'Inter', 'Noto Sans SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Microsoft YaHei UI', sans-serif",
 
-    // 点缀色：朱砂主色 + 松绿 ok + 赭红 bad + 枯黄 warning
-    primaryColor: '#c23b22',
-    primaryColorHover: '#d3543a',
-    primaryColorPressed: '#9e2f1a',
-    primaryColorSuppl: '#c23b22',
-    errorColor: '#a3271f',
-    errorColorHover: '#b5453a',
-    errorColorPressed: '#84201a',
-    errorColorSuppl: '#a3271f',
-    successColor: '#27623c',
-    successColorHover: '#3a7a52',
-    successColorPressed: '#1e4c2f',
-    successColorSuppl: '#27623c',
-    warningColor: '#a8761f',
-    warningColorHover: '#bb8b35',
-    warningColorPressed: '#886017',
-    warningColorSuppl: '#a8761f',
-    infoColor: '#5a5244',
-    infoColorHover: '#6d6455',
-    infoColorPressed: '#463f33',
-    infoColorSuppl: '#5a5244',
+    primaryColor: '#2563eb',
+    primaryColorHover: '#3b82f6',
+    primaryColorPressed: '#1d4ed8',
+    primaryColorSuppl: '#2563eb',
+    errorColor: '#d14343',
+    errorColorHover: '#df5b5b',
+    errorColorPressed: '#b53636',
+    errorColorSuppl: '#d14343',
+    successColor: '#16865b',
+    successColorHover: '#249a6d',
+    successColorPressed: '#116f4a',
+    successColorSuppl: '#16865b',
+    warningColor: '#b7791f',
+    warningColorHover: '#c98b2f',
+    warningColorPressed: '#996318',
+    warningColorSuppl: '#b7791f',
+    infoColor: '#5f6470',
+    infoColorHover: '#727886',
+    infoColorPressed: '#4c505a',
+    infoColorSuppl: '#5f6470',
 
-    // 纸面 / 墨字 / 界行
-    borderRadius: '3px',
-    bodyColor: '#f5efe3',
-    cardColor: '#fbf7ee',
-    modalColor: '#fbf7ee',
-    popoverColor: '#fbf7ee',
-    tableColor: '#fbf7ee',
-    inputColor: '#fbf7ee',
-    actionColor: '#ece2cd',
-    borderColor: '#dfd5c2',
-    dividerColor: '#dfd5c2',
-    textColorBase: '#211d16',
-    textColor1: '#211d16',
-    textColor2: '#5a5244',
-    textColor3: '#8a8071',
-    placeholderColor: '#8a8071',
-    closeIconColor: '#8a8071',
+    borderRadius: '8px',
+    bodyColor: '#ffffff',
+    cardColor: '#ffffff',
+    modalColor: '#ffffff',
+    popoverColor: '#ffffff',
+    tableColor: '#ffffff',
+    inputColor: '#ffffff',
+    actionColor: '#f4f4f5',
+    borderColor: '#e7e7eb',
+    dividerColor: '#efeff2',
+    textColorBase: '#18181b',
+    textColor1: '#18181b',
+    textColor2: '#52525b',
+    textColor3: '#8e8e96',
+    placeholderColor: '#a1a1aa',
+    closeIconColor: '#8e8e96',
   },
-  // 上传拖拽区：虚线界行 → 悬停转朱砂，底色透明融入纸面卡片
   Upload: {
-    draggerBorder: '1.5px dashed #8a8071',
-    draggerBorderHover: '1.5px dashed #c23b22',
-    draggerColor: 'rgba(194, 59, 34, 0.06)',
+    draggerBorder: '1.5px dashed #d4d4d8',
+    draggerBorderHover: '1.5px dashed #2563eb',
+    draggerColor: 'rgba(37, 99, 235, 0.04)',
   },
-  // 弹窗/消息贴近纸质，阴影收敛
   Dialog: {
-    boxShadow: '0 10px 30px rgba(33, 29, 22, 0.12)',
+    boxShadow: '0 16px 48px rgba(17, 17, 22, 0.16)',
   },
   Message: {
-    boxShadow: '0 6px 18px rgba(33, 29, 22, 0.1)',
+    boxShadow: '0 8px 24px rgba(17, 17, 22, 0.12)',
   },
 }

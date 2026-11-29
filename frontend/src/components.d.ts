@@ -11,10 +11,7 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
-    ProgressRing: typeof import('./components/ProgressRing.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
-    StageChecklist: typeof import('./components/StageChecklist.vue')['default']
-    TocTree: typeof import('./components/TocTree.vue')['default']
   }
 }

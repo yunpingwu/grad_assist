@@ -55,13 +55,13 @@ flowchart LR
 
 ## 技术栈
 
-LangGraph / LangChain · FastAPI (SSE) · Milvus 2.4 · PostgreSQL · MinIO · BGE-M3 · BGE-Reranker-large · MinerU · Vue 3 / TypeScript · Docker · uv · pytest / ruff
+LangGraph / LangChain · FastAPI (SSE) · Milvus 2.6 · PostgreSQL · MinIO · BGE-M3 · BGE-Reranker-large · MinerU · Vue 3 / TypeScript · Docker · uv · pytest / ruff
 
 ## 快速开始
 
 ```bash
-# 1. 启动依赖中间件（Milvus + etcd + MinIO + PostgreSQL + Attu）
-#    Attu 在 http://localhost:8002（8000 留给后端）
+# 1. 启动依赖中间件（Milvus + etcd + MinIO + PostgreSQL）
+#    Redis 为预留服务，需要时加 --profile redis
 docker compose -f docker/docker-compose.yml up -d
 
 # 2. 后端：安装依赖并配置环境变量

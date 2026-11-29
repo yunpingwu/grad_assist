@@ -13,7 +13,7 @@ from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.engine.config import auth_config
-from app.engine.infra.db import get_session
+from app.web.db.postgres import get_session
 from app.web.exceptions.auth import (
     AuthenticationRequired,
     CsrfValidationFailed,
@@ -21,7 +21,11 @@ from app.web.exceptions.auth import (
 )
 from app.web.models.auth import User
 from app.web.repo.auth import AuthRepository
+from app.web.repo.ingest import IngestionTaskRepository
+from app.web.repo.knowledge import KnowledgeRepository
 from app.web.services.auth import AuthService, SessionContext
+from app.web.services.ingest import IngestService
+from app.web.services.knowledge import KnowledgeService
 
 
 def get_auth_service(
@@ -56,6 +60,20 @@ async def get_current_user(
 
 def get_current_user_id(user: Annotated[User, Depends(get_current_user)]) -> int:
     return user.id
+
+
+def get_knowledge_service(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> KnowledgeService:
+    """知识库用例依赖；测试里替换本依赖即可注入内存仓储。"""
+    return KnowledgeService(KnowledgeRepository(session))
+
+
+def get_ingest_service(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> IngestService:
+    """摄入任务依赖；KB 与任务仓储共用一个请求会话。"""
+    return IngestService(KnowledgeRepository(session), IngestionTaskRepository(session))
 
 
 def verify_csrf(

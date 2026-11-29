@@ -22,6 +22,8 @@ from starlette.middleware.cors import CORSMiddleware
 from app.engine.config import auth_config
 from app.engine.core import logger
 from app.web.api.router import api_router
+from app.web.core.limits import enforce_request_size
+from app.web.core.rate_limit import limiter
 from app.web.exceptions.handlers import register_exception_handlers
 
 __all__ = ["app"]
@@ -35,7 +37,6 @@ async def _warmup_local_models() -> None:
     """
     # 延迟导入：仅预热阶段加载模型模块，保持启动装配轻量
     from app.engine.ml.embedding import agenerate_embeddings
-    from app.engine.ml.reranker import arerank_scores
 
     try:
         await agenerate_embeddings(["__warmup__"])
@@ -43,11 +44,11 @@ async def _warmup_local_models() -> None:
     except Exception as exc:
         logger.warning(f"embedding 模型预热失败，首个检索请求将懒加载: {exc}")
 
-    try:
-        await arerank_scores("__warmup__", ["__warmup__"])
-        logger.info("BGE-Reranker 模型预热完成")
-    except Exception as exc:
-        logger.warning(f"reranker 模型预热失败，首个 deep 请求将懒加载: {exc}")
+    #try:
+    #    await arerank_scores("__warmup__", ["__warmup__"])
+    #    logger.info("BGE-Reranker 模型预热完成")
+    #except Exception as exc:
+    #    logger.warning(f"reranker 模型预热失败，首个 deep 请求将懒加载: {exc}")
 
 
 @asynccontextmanager
@@ -56,24 +57,25 @@ async def lifespan(app: FastAPI):
 
     认证表不在进程内创建；新环境先执行 ``sql/init.sql``。
     """
-    from app.engine.infra import db as app_db
     from app.engine.infra import postgres_client
     from app.web.core.lifecycle import validate_auth_config
+    from app.web.db import postgres as app_db
+    from app.web.services import ingest as ingest_service
     from app.web.services import study as study_service
-    from app.web.services import textbook as textbook_service
 
     await postgres_client.open_pools()
     try:
         validate_auth_config()
         # 业务表引擎与 checkpoint 池分开：前者走 SQLAlchemy，后者是 LangGraph 的硬性要求
         app_db.init_engine()
+        # 进程重启后残留的摄入任务无法继续，启动时统一标失败，等待用户重试
+        await ingest_service.recover_interrupted_tasks()
 
         # AsyncPostgresSaver 构造时要求运行中的事件循环，图只能在 lifespan 内装配；
-        # setup() 建表（幂等），必须在接收请求前完成。
+        # setup() 建表（幂等），必须在接收请求前完成。教材摄入图已删除，新流水线
+        # 在 Stage 4 接入 web 后再恢复 textbook/ingestion schema 的 checkpointer。
         study_service.init_graph(postgres_client.get_study_pool())
-        textbook_service.init_graph(postgres_client.get_textbook_pool())
         await study_service.setup_checkpointer()
-        await textbook_service.setup_checkpointer()
 
         await _warmup_local_models()
         yield
@@ -96,6 +98,10 @@ app = FastAPI(
 
 # 业务异常（AppError）→ JSON {detail, code}；认证路由不再手写状态码映射
 register_exception_handlers(app)
+app.state.limiter = limiter
+
+# 请求体预检放在 CORS 内层，保证 413 也带跨域头；CORS 后添加、在栈顶生效
+app.middleware("http")(enforce_request_size)
 
 # 允许携带 cookie 的跨域必须回显具体 Origin（"*" 与 credentials 不兼容）；
 # 方法/请求头也给白名单，刷新与登出额外需要 CSRF 头。

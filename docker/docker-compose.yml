@@ -1,10 +1,10 @@
 
 #
-# 资源上限合计 4 CPU / 8 GiB：
-#   etcd 0.3 + minio 0.5 + milvus 2.0 + attu 0.2 + postgres 1.0 = 4.0 CPU
-#   etcd 512M + minio 1024M + milvus 4096M + attu 512M + postgres 2048M = 8192M
+# 资源上限合计 3.8 CPU / 7.5 GiB：
+#   etcd 0.3 + minio 0.5 + milvus 2.0 + postgres 1.0 = 3.8 CPU
+#   etcd 512M + minio 1024M + milvus 4096M + postgres 2048M = 7680M
 #
-# Attu 因此改到 8002，避免占用后端端口。
+# redis 为预留服务，默认不启动；需要时加 `--profile redis`（届时合计 4.0 CPU / 8 GiB）。
 networks:
   app-net:
     driver: bridge
@@ -57,16 +57,24 @@ services:
         limits:
           cpus: '0.5'
           memory: 1024M
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   milvus:
-    image: milvusdb/milvus:v2.4.10
+    image: milvusdb/milvus:v2.6.15
     container_name: milvus-standalone
     restart: always
     command: ["milvus", "run", "standalone"]
+    security_opt:
+      - seccomp:unconfined
     environment:
       - MEMORY_LIMIT=4096M
       - ETCD_ENDPOINTS=etcd:2379
       - MINIO_ADDRESS=minio:9000
+      - MINIO_REGION=us-east-1
       - MINIO_ACCESS_KEY_ID=${MINIO_ROOT_USER:-minioadmin}
       - MINIO_SECRET_ACCESS_KEY=${MINIO_ROOT_PASSWORD:-minioadmin}
     volumes:
@@ -79,7 +87,7 @@ services:
       etcd:
         condition: service_healthy
       minio:
-        condition: service_started
+        condition: service_healthy
     deploy:
       resources:
         limits:
@@ -92,24 +100,29 @@ services:
       retries: 40
       start_period: 60s
 
-  attu:
-    image: zilliz/attu:v2.4.8
-    container_name: milvus-attu
+  # 预留服务：不随默认 up 启动，需要时用 `--profile redis`。
+  redis:
+    image: redis:7-alpine
+    container_name: redis-server
     restart: always
-    environment:
-      - MILVUS_URL=milvus:19530
+    profiles: ["redis"]
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - ${DATA_ROOT:-./data}/redis:/data
     ports:
-      - "8002:3000"
+      - "6379:6379"
     networks:
       - app-net
-    depends_on:
-      milvus:
-        condition: service_healthy
     deploy:
       resources:
         limits:
           cpus: '0.2'
           memory: 512M
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
 
   postgres:
     image: postgres:17-alpine

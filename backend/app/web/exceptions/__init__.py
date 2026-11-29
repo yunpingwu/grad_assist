@@ -1,4 +1,4 @@
-"""Web 层异常：基类、认证域异常与全局 handler。"""
+"""Web 层异常：基类、认证/知识库域异常与全局 handler。"""
 
 from app.web.exceptions.auth import (
     AuthenticationRequired,
@@ -11,15 +11,55 @@ from app.web.exceptions.auth import (
     WeakPassword,
 )
 from app.web.exceptions.base import AppError
+from app.web.exceptions.knowledge import (
+    DocumentNotFound,
+    DocumentQuotaExceeded,
+    EmptyFile,
+    EmptyUpload,
+    IngestionRetryNotAllowed,
+    IngestionTaskNotFound,
+    InvalidFileName,
+    InvalidKnowledgeBaseName,
+    KnowledgeBaseBusy,
+    KnowledgeBaseNameTaken,
+    KnowledgeBaseNotFound,
+    KnowledgeError,
+    KnowledgeImageNotFound,
+    KnowledgeImageUnavailable,
+    KnowledgeTableNotFound,
+    KnowledgeTableUnavailable,
+    TooManyFiles,
+    UnsupportedFileType,
+    UploadTooLarge,
+)
 
 __all__ = [
     "AppError",
     "AuthError",
     "AuthenticationRequired",
     "CsrfValidationFailed",
+    "DocumentNotFound",
+    "DocumentQuotaExceeded",
     "EmailAlreadyRegistered",
+    "EmptyFile",
+    "EmptyUpload",
     "InactiveUser",
+    "IngestionRetryNotAllowed",
+    "IngestionTaskNotFound",
     "InvalidCredentials",
+    "InvalidFileName",
     "InvalidSession",
+    "InvalidKnowledgeBaseName",
+    "KnowledgeBaseBusy",
+    "KnowledgeBaseNameTaken",
+    "KnowledgeBaseNotFound",
+    "KnowledgeError",
+    "KnowledgeImageNotFound",
+    "KnowledgeImageUnavailable",
+    "KnowledgeTableNotFound",
+    "KnowledgeTableUnavailable",
+    "TooManyFiles",
+    "UnsupportedFileType",
+    "UploadTooLarge",
     "WeakPassword",
 ]

@@ -13,6 +13,8 @@ mineru_config = settings.mineru
 minio_config = settings.minio
 postgres_config = settings.postgres
 auth_config = settings.auth
+knowledge_config = settings.knowledge
+rate_limit_config = settings.rate_limit
 web_search_config = settings.web_search
 rerank_config = settings.rerank
 budget_config = settings.budget
@@ -39,6 +41,8 @@ __all__ = [
     "minio_config",
     "postgres_config",
     "auth_config",
+    "knowledge_config",
+    "rate_limit_config",
     "web_search_config",
     "rerank_config",
     "budget_config",

@@ -1,5 +1,6 @@
 """安全原语：bcrypt 加盐校验与 72 字节上限。"""
 
+import bcrypt
 import pytest
 
 from app.web.core.security import dummy_hash, hash_password, verify_password
@@ -23,6 +24,16 @@ def test_password_over_72_bytes_rejected_not_truncated() -> None:
     with pytest.raises(ValueError, match="72"):
         hash_password(too_long)
     assert verify_password(too_long, hash_password("short")) is False
+
+
+def test_verify_password_accepts_legacy_truncated_long_password() -> None:
+    """bcrypt 4 会把长密码静默截到 72 字节；升级后旧哈希仍应能登录。"""
+    legacy_password = "长" * 30
+    legacy_hash = bcrypt.hashpw(
+        legacy_password.encode("utf-8")[:72], bcrypt.gensalt(rounds=4)
+    ).decode("utf-8")
+
+    assert verify_password(legacy_password, legacy_hash) is True
 
 
 def test_dummy_hash_is_cached() -> None:

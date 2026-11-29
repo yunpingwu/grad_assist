@@ -19,6 +19,7 @@ from app.web.core.dependencies import (
     verify_auth_origin,
     verify_csrf,
 )
+from app.web.core.rate_limit import LOGIN_LIMIT, limiter
 from app.web.models.auth import User
 from app.web.schemas.requests import LoginRequest, RegisterRequest
 from app.web.schemas.responses import AuthResponse, CsrfResponse, UserResponse
@@ -49,6 +50,7 @@ def _session_response(result: SessionResult, response: Response) -> AuthResponse
     status_code=status.HTTP_201_CREATED,
     response_model=AuthResponse,
 )
+@limiter.limit(LOGIN_LIMIT)
 async def register(
     req: RegisterRequest,
     request: Request,
@@ -72,6 +74,7 @@ async def register(
     description="邮箱 + 密码登录；session ID 通过 HttpOnly cookie 下发，响应体不含任何 token",
     response_model=AuthResponse,
 )
+@limiter.limit(LOGIN_LIMIT)
 async def login(
     req: LoginRequest,
     request: Request,

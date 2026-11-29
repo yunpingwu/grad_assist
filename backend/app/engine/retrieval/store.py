@@ -233,7 +233,7 @@ def _scan_chapters(textbook_name: str) -> list[dict]:
 
 # ── 混合检索 ──────────────────────────────────────────────
 
-# 向量字段名（与 infra/milvus_client.py 的 create_collection 保持一致）
+# 向量字段名（与 ingestion/utils/knowledge_store.py 的 collection schema 保持一致）
 DENSE_FIELD = "embedding"
 SPARSE_FIELD = "sparse_embedding"
 

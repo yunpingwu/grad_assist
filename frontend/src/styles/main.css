@@ -1,35 +1,39 @@
 /* ============================================================
-   GradAssist 教材摄入 · 全局样式（纸墨 / 学术档案风格）
-   CSS 变量：颜色 / 字体 / 间距统一在此定义，组件内 scoped 引用
+   GradAssist 知识工作台 · 全局样式（白色 / 现代工作台）
+   颜色、字体、圆角统一在 :root 定义；组件 scoped 样式只引用变量。
    ============================================================ */
 
 :root {
-  /* 纸墨色板 */
-  --paper: #f5efe3;
-  --paper-deep: #ece2cd;
-  --surface: #fbf7ee;
-  --ink: #211d16;
-  --ink-2: #5a5244;
-  --ink-3: #8a8071;
-  --line: #dfd5c2;
+  /* 画布与分层 */
+  --bg: #ffffff;
+  --paper: #f7f7f8;
+  --paper-deep: #f0f0f2;
+  --surface: #ffffff;
+  --sidebar: #fafafa;
+
+  /* 文字与边界 */
+  --ink: #18181b;
+  --ink-2: #52525b;
+  --ink-3: #8e8e96;
+  --line: #e7e7eb;
 
   /* 点缀色 */
-  --accent: #c23b22;
-  --accent-deep: #9e2f1a;
-  --accent-soft: rgba(194, 59, 34, 0.1);
-  --ok: #27623c;
-  --ok-soft: rgba(39, 98, 60, 0.1);
-  --bad: #a3271f;
-  --bad-soft: rgba(163, 39, 31, 0.1);
+  --accent: #2563eb;
+  --accent-deep: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.09);
+  --ok: #16865b;
+  --ok-soft: rgba(22, 134, 91, 0.09);
+  --bad: #d14343;
+  --bad-soft: rgba(209, 67, 67, 0.09);
 
-  /* 字体 */
-  --font-display: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STSong', 'SimSun', serif;
-  --font-body: 'Noto Sans SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Microsoft YaHei UI', sans-serif;
+  /* 字体：工作台保留无衬线，标题靠字重与字距区分层级 */
+  --font-display: 'Inter', 'Noto Sans SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --font-body: 'Inter', 'Noto Sans SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Microsoft YaHei UI', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', 'Cascadia Mono', Consolas, monospace;
 
   /* 间距 */
   --spacing-base: 8px;
-  --radius: 3px;
+  --radius: 8px;
 
   /* 动效 */
   --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
@@ -48,24 +52,15 @@ html {
 
 body {
   font-family: var(--font-body);
-  font-size: 15px;
+  font-size: 16px;
   color: var(--ink);
-  background:
-    radial-gradient(1100px 560px at 88% -8%, var(--accent-soft), transparent 62%),
-    radial-gradient(900px 520px at -8% 18%, rgba(90, 82, 68, 0.06), transparent 60%),
-    var(--paper);
+  background: var(--bg);
   min-height: 100vh;
-  /* 纸纹噪点 */
-  background-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.035'/%3E%3C/svg%3E"),
-    radial-gradient(1100px 560px at 88% -8%, var(--accent-soft), transparent 62%),
-    radial-gradient(900px 520px at -8% 18%, rgba(90, 82, 68, 0.06), transparent 60%),
-    var(--paper);
 }
 
 ::selection {
   background: var(--accent);
-  color: var(--surface);
+  color: #fff;
 }
 
 button {
@@ -73,23 +68,31 @@ button {
   cursor: pointer;
 }
 
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 a {
   color: inherit;
   text-decoration: none;
 }
 
-/* 滚动条（日志面板） */
+/* 滚动条 */
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--line);
+  background: #d9d9df;
   border-radius: 6px;
   border: 2px solid transparent;
   background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background-color: var(--ink-3);
+  background-color: #bdbdc6;
   background-clip: content-box;
 }

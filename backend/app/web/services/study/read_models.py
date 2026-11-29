@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from app.engine.core.message_sources import is_summary_message
 from app.engine.core.safety import strip_boundary
-from app.engine.infra.postgres_client import list_thread_ids
+from app.web.repo.study import list_thread_ids
 from app.web.services.study.lifecycle import get_checkpointer, get_graph
 
 CHAT_THREAD_MARKER = ":study:"  # 资料任务线程前缀标记，用于会话列表排除

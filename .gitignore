@@ -39,9 +39,10 @@ node_modules/
 .DS_Store
 Thumbs.db
 
-# 本地教材及其解析产物
-/backend/textbooks/
-
+/backend/upload
+/backend/ingest
+# 知识库上传暂存与摄入产物
+/backend/uploads/
 # 复习资料生成产物
 /backend/study/
 
