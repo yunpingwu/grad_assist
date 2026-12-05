@@ -16,7 +16,7 @@ assistant_graph: Any | None = None
 
 
 def init_graph(pool: AsyncConnectionPool) -> None:
-    """在 lifespan 内装配图：独立 study schema，避免与摄入图 thread 冲突。"""
+    """在 lifespan 内装配图：独立 assistant schema，避免与摄入图 thread 冲突。"""
     global checkpointer, assistant_graph
     checkpointer = AsyncPostgresSaver(pool)
     assistant_graph = build_graph(checkpointer=checkpointer)

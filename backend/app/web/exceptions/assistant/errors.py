@@ -1,4 +1,4 @@
-"""问答助手域异常：请求参数缺失与产物读取失败。"""
+"""问答助手域异常：产物读取失败。"""
 
 from __future__ import annotations
 
@@ -6,24 +6,10 @@ from app.web.exceptions.base import AppError
 
 
 class AssistantError(AppError):
-    """助手请求参数类错误统一 400。"""
+    """助手产物类错误统一 400。"""
 
     status_code = 400
     code = "assistant_error"
-
-
-class MissingTextbookName(AssistantError):
-    code = "missing_textbook_name"
-
-    def __init__(self) -> None:
-        super().__init__("缺少 textbook_name")
-
-
-class MissingSessionId(AssistantError):
-    code = "missing_session_id"
-
-    def __init__(self) -> None:
-        super().__init__("缺少 session_id")
 
 
 class InvalidArtifactPath(AssistantError):

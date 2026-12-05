@@ -2,8 +2,8 @@
 /**
  * 知识库首页（登录后默认页）
  * - 左侧全局导航在 App.vue，这里只负责内容区
- * - 已有知识库 = PG /knowledge-bases + 旧教材映射；新建/删除走真实接口
- * - 进入知识库：教材库直接打开旧对话；真实 KB 进入详情页（上传/检索后续接入）
+ * - 知识库只来自 PG /knowledge-bases；新建/删除/重命名走真实接口
+ * - 进入知识库：详情页负责上传与资料管理；对话在 /chat 里选库
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -508,16 +508,6 @@ onMounted(() => {
   border-radius: 999px;
   font-size: 12px;
   line-height: 1.4;
-}
-
-.kb-type.textbook {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.kb-type.local {
-  background: var(--paper-deep);
-  color: var(--ink-3);
 }
 
 .card-menu {

@@ -35,7 +35,7 @@ def test_shipped_question_set_is_valid() -> None:
     assert max(len(c["questions"]) for c in conversations) >= 50, (
         "至少要有一段 50 轮的长会话：命中率随轮数上升，短会话量不出长会话的水平"
     )
-    assert all(c["textbook"] for c in conversations), "每段会话都要指定教材子串"
+    assert all(c["kb"] for c in conversations), "每段会话都要指定知识库子串"
     names = [c["name"] for c in conversations]
     assert len(set(names)) == len(names), "会话名要唯一，否则 --only 子串匹配到谁说不准"
 
@@ -150,28 +150,28 @@ def test_report_flags_missing_conversations() -> None:
     assert probe.build_report([], timeline=False) == "没有可汇总的会话：全部被跳过或没跑成（控制台里有各段的 [!] 原因）。"
 
 
-# ── 教材名解析（探针跑挂过的那个坑）─────────────────────────
+# ── 知识库名解析（探针跑挂过的那个坑）─────────────────────────
 
 
 def _list_client(names: list[str]) -> httpx.AsyncClient:
-    """假 /list：返回给定教材名（httpx.MockTransport，与仓库里假 SSE 同一手法）。"""
+    """假 /knowledge-bases：返回给定知识库（httpx.MockTransport，与仓库里假 SSE 同一手法）。"""
 
     def handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"items": [{"textbook_name": n} for n in names]})
+        return httpx.Response(200, json=[{"id": f"kb{i}", "name": n} for i, n in enumerate(names)])
 
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
 
-def test_resolve_textbook_picks_first_match_and_warns_on_ambiguity(monkeypatch) -> None:
-    """子串撞上多本时取 /list 的第一本并告警——库里有两本「计算机组成原理」，静默挑一本会看不出跑的是哪本。"""
+def test_resolve_kb_picks_first_match_and_warns_on_ambiguity(monkeypatch) -> None:
+    """子串撞上多本时取 /knowledge-bases 的第一本并告警——库里有两本「计算机组成原理」，静默挑一本会看不出跑的是哪本。"""
     warnings: list[str] = []
     monkeypatch.setattr(probe.logger, "warning", lambda msg: warnings.append(str(msg)))
     names = ["2023计算机组成原理考研复习指导 (王道论坛)", "计算机组成原理_第6版_(白中英,_戴志涛)"]
 
-    resolved = asyncio.run(probe._resolve_textbook(_list_client(names), "http://x", "计算机组成原理"))
+    resolved = asyncio.run(probe._resolve_kb(_list_client(names), "http://x", "计算机组成原理"))
 
-    assert resolved == names[0]
-    assert warnings and "匹配到 2 本" in warnings[0]
+    assert resolved["name"] == names[0]
+    assert warnings and "匹配到 2 个" in warnings[0]
 
 
 def test_client_does_not_trust_system_proxy() -> None:
@@ -183,17 +183,17 @@ def test_client_does_not_trust_system_proxy() -> None:
         asyncio.run(client.aclose())
 
 
-def test_resolve_textbook_missing_raises_with_available_names() -> None:
-    """匹配不到要抛可处理的异常（而不是 SystemExit 带走整轮），错误里带上现有教材名。"""
+def test_resolve_kb_missing_raises_with_available_names() -> None:
+    """匹配不到要抛可处理的异常（而不是 SystemExit 带走整轮），错误里带上现有知识库名。"""
     with pytest.raises(LookupError, match="C语言程序设计"):
-        asyncio.run(probe._resolve_textbook(_list_client(["C语言程序设计（第五版）"]), "http://x", "C程序设计"))
+        asyncio.run(probe._resolve_kb(_list_client(["C语言程序设计（第五版）"]), "http://x", "C程序设计"))
 
 
-def test_shipped_question_set_textbooks_are_resolvable() -> None:
-    """问题集的教材子串必须能唯一地落到真实库的命名上。
+def test_shipped_question_set_kbs_are_resolvable() -> None:
+    """问题集的知识库子串必须能唯一地落到真实库的命名上。
 
     真机踩过：库里是「C语言程序设计（第五版）」，问题集里写的是「C程序设计」（那是 eval/
-    数据集里的旧名字），一段会话因此在 /list 匹配不到——这里把「子串必须出现在某个真实教材名里」
+    数据集里的旧名字），一段会话因此在 /knowledge-bases 匹配不到——这里把「子串必须出现在某个真实知识库名里」
     钉住，库里的名字改了也能立刻发现。
     """
     registered = [
@@ -207,4 +207,4 @@ def test_shipped_question_set_textbooks_are_resolvable() -> None:
     ]
 
     for conv in probe.load_conversations(_SHIPPED):
-        assert any(conv["textbook"] in name for name in registered), f"{conv['name']} 的教材子串 {conv['textbook']!r} 在库里找不到"
+        assert any(conv["kb"] in name for name in registered), f"{conv['name']} 的知识库子串 {conv['kb']!r} 在库里找不到"

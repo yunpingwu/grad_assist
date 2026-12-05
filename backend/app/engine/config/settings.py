@@ -98,7 +98,7 @@ class MinioSettings(BaseSettings):
 class PostgresSettings(BaseSettings):
     """PostgreSQL 配置（LangGraph checkpoint 持久化）。
 
-    对话与摄入各用一个 schema（默认 study / textbook），由连接 search_path 隔离；
+    对话与摄入各用一个 schema（默认 assistant / textbook），由连接 search_path 隔离；
     两套图的 thread_id 因此不会互相覆盖。
     """
 
@@ -108,7 +108,7 @@ class PostgresSettings(BaseSettings):
         default="postgresql://postgres:postgres@localhost:5432/grad_assist",
         validation_alias="POSTGRES_URI",
     )
-    study_schema: str = Field(default="study", validation_alias="POSTGRES_STUDY_SCHEMA")
+    assistant_schema: str = Field(default="assistant", validation_alias="POSTGRES_ASSISTANT_SCHEMA")
     textbook_schema: str = Field(default="textbook", validation_alias="POSTGRES_TEXTBOOK_SCHEMA")
     pool_min_size: int = Field(default=1, validation_alias="POSTGRES_POOL_MIN_SIZE")
     pool_max_size: int = Field(default=5, validation_alias="POSTGRES_POOL_MAX_SIZE")
@@ -174,13 +174,14 @@ class AuthSettings(BaseSettings):
 class KnowledgeSettings(BaseSettings):
     """知识库上传与摄入任务限制。
 
-    单文件上限对齐 MinerU 的 200MB 单包限制；总上限是单次任务所有文件的合计。
+    单文件上限 500MB；PDF 解析器会把超过 MinerU 200MB 单包限制的文件切分后分批上传。
+    总上限是单次任务所有文件的合计。
     """
 
     model_config = SettingsConfigDict(extra="ignore")
 
     upload_max_files: int = Field(default=50, gt=0, validation_alias="KNOWLEDGE_UPLOAD_MAX_FILES")
-    upload_max_file_mb: int = Field(default=200, gt=0, validation_alias="KNOWLEDGE_UPLOAD_MAX_FILE_MB")
+    upload_max_file_mb: int = Field(default=500, gt=0, validation_alias="KNOWLEDGE_UPLOAD_MAX_FILE_MB")
     upload_max_total_mb: int = Field(default=500, gt=0, validation_alias="KNOWLEDGE_UPLOAD_MAX_TOTAL_MB")
     # 软配额：防止单用户/单库无限增长；真正的大规模限流仍应放在网关
     max_bases_per_user: int = Field(default=20, gt=0, validation_alias="KNOWLEDGE_MAX_BASES_PER_USER")

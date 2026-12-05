@@ -14,7 +14,7 @@ import httpx
 
 
 def auth_url(chat_url: str, path: str) -> str:
-    """从 ``.../study/chat`` 推导同主机的认证地址。"""
+    """从 ``.../assistant/chat`` 推导同主机的认证地址。"""
     parts = urlsplit(chat_url)
     return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
 

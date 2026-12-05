@@ -39,7 +39,7 @@ def test_history_shows_original_text_from_artifact() -> None:
             content=_STUBBED,
             tool_call_id="call_1",
             name="search_textbook",
-            artifact=search._build_artifact("C语言程序设计", "指针的用途", False, _HITS, _ORIGINAL),
+            artifact=search._build_artifact("kb_1", "C语言程序设计", "指针的用途", False, _HITS, _ORIGINAL),
         ),
         AIMessage(content="指针用于间接访问……"),
     ]
@@ -84,8 +84,8 @@ def test_history_hides_summarization_recap() -> None:
 def test_sessions_skip_summarization_recap(monkeypatch) -> None:
     """会话列表的计数与「最后问题」同样排除摘要回顾：否则计数虚高、列表摘要串味。"""
 
-    async def _list_thread_ids(_prefix: str) -> list[str]:
-        return ["u1:s1"]
+    async def _list_threads(_prefix: str, _limit: int = 50) -> list[dict]:
+        return [{"thread_id": "1:s1", "updated_at": "2026-10-16T00:00:00"}]
 
     class _Graph:
         async def aget_state(self, _config: dict) -> SimpleNamespace:
@@ -96,13 +96,19 @@ def test_sessions_skip_summarization_recap(monkeypatch) -> None:
                 HumanMessage(content="第二问"),
                 AIMessage(content="答二"),
             ]
-            return SimpleNamespace(values={"textbook_name": "T", "messages": messages}, created_at="2026-10-16T00:00:00")
+            return SimpleNamespace(
+                values={"kb_name": "T", "messages": messages},
+                created_at="2026-10-16T00:00:00",
+            )
 
     # 会话列表只读 checkpoint 与 PostgreSQL 的 thread 名单，两处都换成假件（不起服务、不连库）
-    monkeypatch.setattr(read_models, "list_thread_ids", _list_thread_ids)
+    monkeypatch.setattr(read_models, "list_threads", _list_threads)
     monkeypatch.setattr(svc.lifecycle, "assistant_graph", _Graph())
 
-    items = asyncio.run(svc.sessions(textbook_name="T", user_id="u1"))
+    items = asyncio.run(svc.sessions(user_id=1))
 
     assert items[0]["message_count"] == 4, "摘要那条被算进条目数了"
     assert items[0]["last_question"] == "第二问"
+    assert items[0]["title"] == "第一问"
+    assert items[0]["kb_name"] == "T"
+    assert items[0]["updated_at"] == "2026-10-16T00:00:00"

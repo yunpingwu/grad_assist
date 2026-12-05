@@ -34,14 +34,14 @@ _DECODER = json.JSONDecoder()
 def load_conversations(path: Path) -> list[dict[str, Any]]:
     """读问题集（schema=chat_probe_questions/v1），校验每段会话至少有 1 题。
 
-    问题集里的字段缺一个都跑不起来（教材子串错只会等到 /list 匹配时才报），不如在这里一次说清。
+    问题集里的字段缺一个都跑不起来（知识库子串错只会等到 /knowledge-bases 匹配时才报），不如在这里一次说清。
     """
     data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("schema") != "chat_probe_questions/v1":
         raise SystemExit(f"{path} 不是 chat_probe_questions/v1（实际 {data.get('schema')!r}）")
     conversations = data.get("conversations") or []
     for index, conv in enumerate(conversations, 1):
-        missing = [key for key in ("name", "textbook", "questions") if not conv.get(key)]
+        missing = [key for key in ("name", "kb", "questions") if not conv.get(key)]
         if missing:
             raise SystemExit(f"{path} 第 {index} 段会话缺字段：{missing}")
     if not conversations:
@@ -77,8 +77,8 @@ def select_conversations(conversations: list[dict[str, Any]], only: str | None) 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="按问题集跑多轮对话，汇总缓存命中与上下文治理读数")
-    parser.add_argument("--url", default="http://127.0.0.1:8000/study/chat")
-    parser.add_argument("--base", default="http://127.0.0.1:8000", help="用于 /list 解析教材全名")
+    parser.add_argument("--url", default="http://127.0.0.1:8000/assistant/chat")
+    parser.add_argument("--base", default="http://127.0.0.1:8000", help="用于 /knowledge-bases 解析知识库")
     parser.add_argument("--email", default="", help="探针账号邮箱；缺省读 EVAL_EMAIL")
     parser.add_argument("--password", default="", help="探针账号密码；缺省读 EVAL_PASSWORD")
     parser.add_argument("--questions", type=Path, default=_DEFAULT_QUESTIONS, help="问题集 JSON 路径")
@@ -103,28 +103,22 @@ def build_client(timeout: float) -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=timeout, trust_env=False)
 
 
-async def _resolve_textbook(client: httpx.AsyncClient, base: str, match: str) -> str:
-    """从 /list 里按子串找教材全名（教材名带出版社/来源后缀，手敲不现实）。
+async def _resolve_kb(client: httpx.AsyncClient, base: str, match: str) -> dict[str, str]:
+    """从 ``/knowledge-bases`` 按名称子串找知识库，返回 ``{"id", "name"}``。
 
     匹配不到抛 ``LookupError``（由调用方决定跳过还是退出）：一轮探针跑二十来分钟，
-    一段会话的教材名写错不该把其余几段的报告也带走；子串撞上多本时取 /list 的第一本并告警。
+    一段会话的知识库名写错不该把其余几段的报告也带走；子串撞上多个时取第一个并告警。
     """
-    # 服务刚起时 Milvus 连接还没就绪，/list 会 502（真机踩过：启动日志里 Milvus 连接比
-    # "Application startup complete" 晚 1 秒）：5xx 重试几次再放弃，别让一次抢跑废掉整轮
-    for _ in range(3):
-        resp = await client.get(f"{base}/list", params={"page": 1, "page_size": 100})
-        if resp.status_code < 500:
-            break
-        await asyncio.sleep(2)
+    resp = await client.get(f"{base}/knowledge-bases")
     resp.raise_for_status()
-    items = resp.json().get("items", [])
-    hits = [item["textbook_name"] for item in items if match in item["textbook_name"]]
+    items = resp.json() or []
+    hits = [item for item in items if match in (item.get("name") or "")]
     if not hits:
-        names = "\n".join(f"  - {item['textbook_name']}" for item in items)
-        raise LookupError(f"教材库里没有匹配 {match!r} 的教材，现有：\n{names}")
+        names = "\n".join(f"  - {item.get('name')}" for item in items)
+        raise LookupError(f"知识库里没有匹配 {match!r} 的知识库，现有：\n{names}")
     if len(hits) > 1:
-        logger.warning(f"教材子串 {match!r} 匹配到 {len(hits)} 本，取第一本：{hits[0]}（其余：{hits[1:]}）")
-    return hits[0]
+        logger.warning(f"知识库子串 {match!r} 匹配到 {len(hits)} 个，取第一个：{hits[0].get('name')}（其余：{[h.get('name') for h in hits[1:]]}）")
+    return {"id": str(hits[0]["id"]), "name": str(hits[0].get("name") or "")}
 
 
 async def _send_turn(client: httpx.AsyncClient, args: argparse.Namespace, payload: dict[str, Any]) -> dict[str, Any]:
@@ -171,7 +165,7 @@ async def _ask_with_resume(client: httpx.AsyncClient, args: argparse.Namespace, 
     for _ in range(2):  # 同一轮的续跑最多两跳（确认为一跳，澄清+确认两跳封顶）
         if out["status"] == "ask_confirm":
             print("        -> 撞上写盘确认，自动放行续跑")
-            out = await _send_turn(client, args, {"textbook_name": payload["textbook_name"],
+            out = await _send_turn(client, args, {"kb_id": payload["kb_id"],
                                                   "query": "", "session_id": payload["session_id"],
                                                   "decision": "approve"})
         elif out["status"] == "ask_clarify":
@@ -180,7 +174,7 @@ async def _ask_with_resume(client: httpx.AsyncClient, args: argparse.Namespace, 
             for q in out["questions"]:
                 options = q.get("options") or []
                 answers.append({"id": q.get("id"), "answer": (options[0].get("method") if options else "你来决定，按最合理的默认走")})
-            out = await _send_turn(client, args, {"textbook_name": payload["textbook_name"],
+            out = await _send_turn(client, args, {"kb_id": payload["kb_id"],
                                                   "query": "", "session_id": payload["session_id"],
                                                   "clarify_answers": answers})
         else:
@@ -444,19 +438,19 @@ async def main() -> None:
             args.csrf_token = await login_session(client, args.url, args)
             for index, conv in conversations:
                 try:
-                    textbook = await _resolve_textbook(client, args.base, conv["textbook"])
+                    kb = await _resolve_kb(client, args.base, conv["kb"])
                 except LookupError as exc:
-                    # 一段会话的教材名写错不拖垮整轮：跳过它，剩下的照跑，报告里点明缺了哪段
+                    # 一段会话的知识库名写错不拖垮整轮：跳过它，剩下的照跑，报告里点明缺了哪段
                     print(f"   [!] 跳过会话 {index}·{conv['name']}：{exc}\n")
                     continue
                 session_id = f"chatprobe-{index:02d}-{uuid.uuid4().hex[:6]}"
                 questions = conv["questions"][: args.turns or len(conv["questions"])]
-                print(f"── 会话 {index} · {conv['name']} ──\n   教材：{textbook}\n   会话：{session_id}（{len(questions)} 轮）")
+                print(f"── 会话 {index} · {conv['name']} ──\n   知识库：{kb['name']}\n   会话：{session_id}（{len(questions)} 轮）")
                 cutoff = datetime.now().astimezone().isoformat(timespec="milliseconds")
                 for turn, question in enumerate(questions, 1):
                     deep = args.deep_every > 0 and turn % args.deep_every == 0
                     out = await _ask_with_resume(client, args, {
-                        "textbook_name": textbook, "query": question, "deep": deep, "session_id": session_id,
+                        "kb_id": kb["id"], "query": question, "deep": deep, "session_id": session_id,
                     })
                     first = f"{out['first_token_ms'] / 1000:.1f}s" if out["first_token_ms"] else "-"
                     print(f"   轮 {turn:>2} [{'deep' if deep else 'fast'}] {out['status']:<12} "

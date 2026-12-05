@@ -4,25 +4,34 @@ from __future__ import annotations
 
 from app.engine.core.message_sources import is_summary_message
 from app.engine.core.safety import strip_boundary
-from app.web.repo.assistant import list_thread_ids
+from app.web.repo.assistant import list_threads
 from app.web.services.assistant.lifecycle import get_checkpointer, get_graph
 
-CHAT_THREAD_MARKER = ":study:"  # 资料任务线程前缀标记，用于会话列表排除
+# 侧栏标题的最大长度；完整问题仍在历史消息里
+_TITLE_MAX = 60
 
 
-async def sessions(textbook_name: str, user_id: str) -> list[dict]:
-    """列出当前用户某知识库的全部对话会话摘要（基于 study schema 的 checkpoints 表，倒序）。"""
+def _title_of(messages: list) -> str:
+    """取首条用户提问作为会话标题；没有则返回「新对话」。"""
+    first = next((m for m in messages if m.type == "human"), None)
+    if first is None:
+        return "新对话"
+    text = str(first.content).strip().replace("\n", " ")
+    if not text:
+        return "新对话"
+    return text[:_TITLE_MAX] + ("…" if len(text) > _TITLE_MAX else "")
+
+
+async def sessions(user_id: int, limit: int = 50) -> list[dict]:
+    """列出当前用户的全部对话会话摘要（按 checkpoint 最近更新时间倒序）。"""
     prefix = f"{user_id}:"
-    thread_ids = [t for t in await list_thread_ids(prefix) if CHAT_THREAD_MARKER not in t]
     items: list[dict] = []
-    for tid in thread_ids:
+    for thread in await list_threads(prefix, limit):
+        tid = thread["thread_id"]
         snapshot = await get_graph().aget_state({"configurable": {"thread_id": tid}})
         values = snapshot.values or {}
-        if values.get("textbook_name") != textbook_name:
-            continue
-        # 会话压缩注入的整篇回顾不是用户说的话：连同工具消息/中间轮次一起挡在计数与「最后问题」之外
+        # 会话压缩注入的整篇回顾不是用户说的话：连同工具消息/中间轮次一起挡在计数与标题之外
         messages = [m for m in values.get("messages", []) if not is_summary_message(m)]
-        # 会话条目数只统计可回显的消息（用户 + 最终回答），过滤工具消息/中间轮次
         chat_count = sum(
             1
             for m in messages
@@ -32,13 +41,14 @@ async def sessions(textbook_name: str, user_id: str) -> list[dict]:
         items.append(
             {
                 "session_id": tid.split(":", 1)[1],  # 返回裸 session_id，前端按当前登录用户使用
-                "updated_at": snapshot.created_at or "",
+                "title": _title_of(messages),
+                "updated_at": thread.get("updated_at") or snapshot.created_at or "",
                 "message_count": chat_count,
-                # 返回最新用户问题原文；截断等展示整形由前端负责
                 "last_question": str(last_user.content) if last_user else "",
+                "kb_id": values.get("kb_id"),
+                "kb_name": values.get("kb_name"),
             }
         )
-    items.sort(key=lambda s: s["updated_at"], reverse=True)
     return items
 
 
@@ -75,12 +85,17 @@ def build_history(messages: list) -> list[dict]:
     return items
 
 
-async def history(session_id: str, user_id: str) -> list[dict]:
-    """获取某会话的结构化消息列表。"""
+async def history(session_id: str, user_id: int) -> dict:
+    """获取某会话的结构化消息列表与知识库范围。"""
     snapshot = await get_graph().aget_state({"configurable": {"thread_id": f"{user_id}:{session_id}"}})
-    return build_history((snapshot.values or {}).get("messages", []))
+    values = snapshot.values or {}
+    return {
+        "messages": build_history(values.get("messages", [])),
+        "kb_id": values.get("kb_id"),
+        "kb_name": values.get("kb_name"),
+    }
 
 
-async def delete_session(session_id: str, user_id: str) -> None:
+async def delete_session(session_id: str, user_id: int) -> None:
     """删除单个会话（幂等：会话不存在也视为成功）。"""
     await get_checkpointer().adelete_thread(f"{user_id}:{session_id}")

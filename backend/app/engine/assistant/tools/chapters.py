@@ -14,17 +14,23 @@ from app.engine.retrieval.store import list_chapters as _list_chapters
 
 @tool
 async def list_chapters(
-    textbook_name: Annotated[str, InjectedState("textbook_name")] = None,
+    collection_name: Annotated[str | None, InjectedState("collection_name")] = None,
+    kb_name: Annotated[str | None, InjectedState("kb_name")] = None,
+    kb_document_count: Annotated[int | None, InjectedState("kb_document_count")] = None,
 ) -> str:
     """列出知识库「章 → 节」结构，供目录查询或按章规划检索范围。
 
     单个知识点问答应直接调用 search_textbook；chapter 过滤参数必须使用本工具返回的原文。
     """
+    if not collection_name:
+        return "（本轮未选择知识库，无法查看章节结构）"
+    if kb_document_count == 0:
+        return "（知识库还没有已入库文档，暂无章节结构；请先上传资料）"
     try:
-        chapters = _list_chapters(textbook_name or "")
+        chapters = _list_chapters(collection_name)
     except Exception as exc:
         # 章节聚合依赖 Milvus：不可用时交给图上的官方 ToolRetryMiddleware 出说明文本
-        logger.warning(f"list_chapters({textbook_name!r}) 失败: {exc}")
+        logger.warning(f"list_chapters({kb_name or collection_name}) 失败: {exc}")
         raise RuntimeError(f"章节结构查询失败: {type(exc).__name__}: {exc}") from exc
     if not chapters:
         return "（未查到章节结构，可能知识库尚未解析入库）"
@@ -34,6 +40,6 @@ async def list_chapters(
         chapter = item["chapter"]
         sections = item.get("sections") or []
         lines.append(f"- {chapter}" + (f"（{'、'.join(sections)}）" if sections else ""))
-    logger.info(f"list_chapters: 共 {len(chapters)} 章")
+    logger.info(f"list_chapters({kb_name or collection_name}): 共 {len(chapters)} 章")
     # 章节名来自 PDF 解析产物（不可信文本），与检索片段同规格包边界
     return wrap_untrusted("\n".join(lines), "章节")

@@ -5,7 +5,9 @@
 
 > 2026-11-02 落地进度：Phase 0.5（PG 用户表 + 浏览器 session + 后端路由鉴权 + 前端登录）**已实现**，见 `backend/app/web/` 的分层结构与 `backend/app/web/db/postgres.py`；密码用 bcrypt（自带盐），异常集中在 `app/web/exceptions/`，认证按 models / repo / services / core 分层。前端用 Pinia auth store：浏览器只有 HttpOnly session cookie，用户与 CSRF 令牌在内存；所有客户端（含评测脚本）都走 session，没有其他令牌通道。
 >
-> 2026-11-23 落地进度：KB 元数据（PG `knowledge.knowledge_bases` + `/knowledge-bases` CRUD）与 **Web 摄入 P0/P1 基础版**（上传、`knowledge.ingestion_tasks` 任务状态、后台执行、轮询、取消/重试、`document_count` 回写、slowapi 限流、成功任务清理、清空 KB、`kb_reconcile` 对账）**已实现**。模型/仓储/服务在 `web/models|repo|services`，engine 不读写业务表。Milvus 只存 chunk 向量，不再有任何注册表。检索侧仍按 `textbook_name` 查旧 `textbook_registry`，KB collection 尚未接入查询链路；IR/策略路由的详细演进见 `docs/generic-kb-ingestion-research.md`。
+> 2026-11-23 落地进度：KB 元数据（PG `knowledge.knowledge_bases` + `/knowledge-bases` CRUD）与 **Web 摄入 P0/P1 基础版**（上传、`knowledge.ingestion_tasks` 任务状态、后台执行、轮询、取消/重试、`document_count` 回写、slowapi 限流、成功任务清理、清空 KB、`kb_reconcile` 对账）**已实现**。模型/仓储/服务在 `web/models|repo|services`，engine 不读写业务表。Milvus 只存 chunk 向量，不再有任何注册表。
+>
+> 2026-11-29 更新：助手对话已接入 KB 单库检索——`ChatRequest.kb_id` 由 Web 校验属主并解析 `collection_name` 写入 state，首轮发送后锁定；`kb_id` 为空即简单对话。旧 `/list` 教材目录接口、`textbook_name` 对话字段与相关兼容链路已删除；旧教材 registry 只保留给离线 eval 脚本。
 >
 > 2026-11-29 更新：详情页需要展示已添加的文档名，新增最小版 `knowledge.documents`（`doc_id/kb_id/filename/chunk_count/时间戳`），任务结束时按 Milvus 的 doc_id 集合同步；它只是展示用元数据，正文/向量仍以 Milvus 为准。接入本表前入库的历史文档没有文件名可回溯，先以「历史文档 <doc_id>」占位，重新上传同名文件后自动更新。
 
@@ -28,7 +30,7 @@ load_textbook → split_contents(切前 30 页找目录) → split(人工确认 
 | 目录 | 固定切前 30 页找印刷目录，再人工确认页码偏移（`split_contents.py:25`、`split.py:208-210`） | 1+N 次 MinerU 调用；偏移易错；扫描件/多栏排版脆弱 |
 | 切分 | 500/2000/200 字符硬编码，只认 `##`（`split_text_and_store.py:16-30`） | 结构丢失；长块超过精排模型输入；无父子块 |
 | 存储 | 一个教材一个 collection，注册表主键是教材名（`retrieval/store.py:79,100`） | 跨文档检索难；collection 数量随教材线性膨胀；没有 KB 概念 |
-| 下游 | 助手状态绑定单个 `textbook_name`（`app/engine/assistant/tools/search.py`） | 即使摄入通用了，检索仍然只能查一本教材 |
+| 下游 | 助手状态曾绑定单个 `textbook_name`（现已改为 `kb_id → collection_name`，单库） | 即使摄入通用了，检索仍然只能查一本教材 |
 | 评测 | gold chunk id 依赖正文 hash（`docs/eval-dataset-schema.md:89`） | 切分一变，302 条 gold 全部失效 |
 
 本设计要解决的是上面六件事，而不是只加几个 splitter。
@@ -297,7 +299,7 @@ CREATE TABLE knowledge.documents (
 
 - 邮箱 + 密码注册/登录；`GET /auth/session`、`GET /auth/me`。
 - **所有客户端走服务端 session**：cookie 只放不透明 session ID，服务端存 SHA-256；登出、封禁、改密可立即撤销。
-- 所有 `/study/*`、`/textbook/*`、`/kb/*` 路由都要求 session；CLI/评测脚本通过 httpx cookie jar 登录。
+- 所有 `/assistant/*`、`/textbook/*`、`/kb/*` 路由都要求 session；CLI/评测脚本通过 httpx cookie jar 登录。
 - 不做邮箱验证、找回密码、OAuth、SSO、角色/ACL；共享 KB 后续。
 
 #### 4.7.3 表
@@ -379,7 +381,7 @@ async def get_current_session(
 - axios 与 SSE 都不再带 `Authorization`；`http.ts` 自动带 cookie，并为写请求注入 `X-CSRF-Token`。
 - SSE 用 `fetchWithSession`（`frontend/src/api/http.ts`）：`credentials: include`，401 直接跳登录，不再刷新重试。
 - 路由守卫：除 `/login` 外统一检查登录态；未登录跳 `/login?redirect=...`。
-- 前后端建议同源部署（Nginx 托管前端并反代 `/auth`、`/study`、`/textbook`）。不同子域也可工作：session cookie 只发给 API 域名，浏览器带 `credentials` 自动携带，CSRF 令牌走响应体，不需要前端读 cookie；但 CORS 必须允许前端 origin。跨站（不同 eTLD+1）需 `SameSite=None` + `Secure`。`AUTH_COOKIE_DOMAIN` 只在多个子域需要共享同一会话时设置，且不能与 `__Host-` 前缀同时使用。
+- 前后端建议同源部署（Nginx 托管前端并反代 `/auth`、`/assistant`、`/textbook`）。不同子域也可工作：session cookie 只发给 API 域名，浏览器带 `credentials` 自动携带，CSRF 令牌走响应体，不需要前端读 cookie；但 CORS 必须允许前端 origin。跨站（不同 eTLD+1）需 `SameSite=None` + `Secure`。`AUTH_COOKIE_DOMAIN` 只在多个子域需要共享同一会话时设置，且不能与 `__Host-` 前缀同时使用。
 - 前端不再发送任何可伪造的身份头；旧匿名数据如需保留，需要单独做一次性认领。
 
 #### 4.7.7 CORS / 安全
@@ -416,8 +418,8 @@ async def get_current_session(
 
 ```
 app/web/
-  api/                   # 路由层：auth / study / textbook，只做 HTTP 映射
-  services/              # 业务层：auth / study / textbook
+  api/                   # 路由层：auth / assistant / ingest，只做 HTTP 映射
+  services/              # 业务层：auth / assistant / ingest
   repo/                  # 数据访问层：auth（AuthRepository）
   models/                # ORM 模型：auth（User / RefreshToken / Base）
   schemas/
@@ -866,7 +868,7 @@ Phase 2 的删除顺序：先用 feature flag 让通用路径不依赖目录识�
 
 ## 附录 A：API 草案
 
-以下 `/kb`、`/study`、`/textbook` 路由都要求浏览器 session cookie。
+以下 `/kb`、`/assistant`、`/textbook` 路由都要求浏览器 session cookie。
 
 ```
 POST   /auth/register                        注册并建立浏览器会话

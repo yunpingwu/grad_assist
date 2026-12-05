@@ -1,42 +1,44 @@
 <script setup lang="ts">
 /**
- * 对话页 · 针对一本教材的多轮问答（两栏布局）
- * - 点击教材进入 = 自动新建会话（前端 crypto.randomUUID() 生成 session_id）
- * - 左侧：该教材的历史会话列表（GET /sessions，最近在前），点击任意会话加载历史并继续提问
- * - 右侧：消息流 + 输入框；答案支持 markdown 图片引用（![]() → <img>）与换行
- * - 历史限制：后端只返回最近 50 轮，前端再切片兜底，避免超长会话卡爆渲染
+ * 对话页 · 单知识库问答 / 无知识库简单对话
+ * - 全局历史在 App 左侧栏；本页从 ?session= 打开历史，?new= 开新对话，?kb= 预选知识库
+ * - 会话首轮发送后锁定知识库；换库请新开对话
+ * - 答案支持 markdown 图片引用（![]() → <img>）与换行；后端只返回最近 50 轮
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useDialog, useMessage } from 'naive-ui'
-import { deleteSession, fetchHistory, listFiles, listSessions, readProductFile, streamChat } from '../api/chat'
+import { useMessage } from 'naive-ui'
+import { fetchHistory, listFiles, readProductFile, streamChat } from '../api/chat'
 import type { ClarifyQuestion, ProductFile } from '../api/chat'
-import type { HistoryMessage, SessionInfo, StepItem } from '../api/types'
+import type { HistoryMessage, StepItem } from '../api/types'
 import { renderMarkdown } from '../utils/markdown'
+import { useAssistantStore } from '../stores/assistant'
+import { useAuthStore } from '../stores/auth'
+import { useKnowledgeStore } from '../stores/knowledge'
+import type { KnowledgeBase } from '../stores/knowledge'
 import { useModelsStore } from '../stores/models'
-import { useStudyStore } from '../stores/study'
 
 const route = useRoute()
 const router = useRouter()
 const modelsStore = useModelsStore()
-const studyStore = useStudyStore()
+const assistantStore = useAssistantStore()
+const knowledgeStore = useKnowledgeStore()
+const authStore = useAuthStore()
 const message = useMessage()
-const dialog = useDialog()
 
-/** 教材完整名（路由 query 传入，与后端过滤/检索精确匹配） */
-const textbookName = computed(() => {
-  const v = route.query.textbook
-  return Array.isArray(v) ? v[0] ?? '' : v ?? ''
-})
-
-/** 从知识库左侧「最近对话」进入时带上的会话 id；普通入口为空 */
+/** 从全局侧栏进入时带上的会话 id；新对话为空 */
 const sessionFromQuery = computed(() => {
   const v = route.query.session
   return Array.isArray(v) ? v[0] ?? '' : v ?? ''
 })
 
-/** 展示用短名（按下划线或空白分割，去下载后缀） */
-const displayName = computed(() => textbookName.value.split(/[_\s]+/)[0].trim() || textbookName.value)
+/** 会话锁定的知识库；null = 简单对话 */
+const selectedKb = ref<KnowledgeBase | null>(null)
+/** 知识库选择弹层 */
+const scopeMenuOpen = ref(false)
+const scopeQuery = ref('')
+/** 是否已经发过消息：首轮后锁定知识库 */
+const sessionStarted = ref(false)
 
 /** 消息流 */
 interface ChatMsg {
@@ -76,6 +78,7 @@ const isClarifying = ref(false)
 interface ActiveTurn {
   pending: ChatMsg
   handlers: import('../api/chat').StreamHandlers
+  controller: AbortController
 }
 const activeTurn = ref<ActiveTurn | null>(null)
 /** 流式渲染节流定时器：每 ~60ms 重渲染一次 markdown，避免逐 token 全量解析 */
@@ -100,12 +103,7 @@ function flushRender(pending: ChatMsg): void {
   pending.html = renderMarkdown(pending.content)
 }
 
-/** 左侧会话列表 */
-const sessions = ref<SessionInfo[]>([])
-const isListLoading = ref(false)
-const listError = ref('')
-
-/** 最左产物文件列：当前对话生成的资料文件（GET /study/files） */
+/** 最左产物文件列：当前对话生成的资料文件（GET /assistant/files） */
 const products = ref<ProductFile[]>([])
 const isProductsLoading = ref(false)
 const productsError = ref('')
@@ -117,8 +115,6 @@ const previewLoading = ref(false)
 const currentSessionId = ref('')
 /** 加载历史中（切换会话时的短暂状态） */
 const isHistoryLoading = ref(false)
-/** 正在删除的会话 ID（防重复点击，同时仅允许删一个） */
-const deletingId = ref('')
 /** 产物列是否折叠 */
 const productsCollapsed = ref(false)
 /** 自动刷新定时器（产物在流式生成中逐步产出，需定时拉取最新列表） */
@@ -146,7 +142,7 @@ const messageBody = ref<HTMLElement | null>(null)
 const inputEl = ref<HTMLTextAreaElement | null>(null)
 
 /** 欢迎语（空会话时展示） */
-const WELCOME = '你好，我是这本教材的学习助手。你可以问我书里的任何内容、连续追问，也可以让我基于教材生成复习资料（如「帮我生成一份考点总结」）。'
+const WELCOME = '你好，我是知识库助手。你可以直接提问，也可以点左下角「+」选择一个知识库，让我基于库里的内容回答、整理资料或出题。'
 
 /** 滚动到底部 */
 async function scrollToBottom(): Promise<void> {
@@ -159,27 +155,13 @@ function newSessionId(): string {
   return crypto.randomUUID()
 }
 
-/** 刷新左侧会话列表（新会话发送后 / 进入页面时） */
-async function loadSessions(): Promise<void> {
-  if (!textbookName.value) return
-  isListLoading.value = true
-  listError.value = ''
-  try {
-    sessions.value = await listSessions(textbookName.value)
-  } catch (err) {
-    listError.value = (err as Error).message
-  } finally {
-    isListLoading.value = false
-  }
-}
-
 /** 刷新产物文件列（当前会话对应 task；无会话或已折叠时不请求） */
 async function loadProducts(): Promise<void> {
-  if (!currentSessionId.value || !textbookName.value || productsCollapsed.value) return
+  if (!currentSessionId.value || productsCollapsed.value) return
   isProductsLoading.value = true
   productsError.value = ''
   try {
-    products.value = await listFiles(currentSessionId.value, textbookName.value)
+    products.value = await listFiles(currentSessionId.value)
     if (previewPath.value && !products.value.some((p) => p.rel_path === previewPath.value)) {
       previewPath.value = ''
       previewContent.value = ''
@@ -220,7 +202,7 @@ async function openPreview(p: ProductFile): Promise<void> {
   previewContent.value = ''
   previewLoading.value = true
   try {
-    previewContent.value = await readProductFile(currentSessionId.value, textbookName.value, p.rel_path)
+    previewContent.value = await readProductFile(currentSessionId.value, p.rel_path)
   } catch (err) {
     previewContent.value = `（读取失败：${(err as Error).message}）`
   } finally {
@@ -228,67 +210,83 @@ async function openPreview(p: ProductFile): Promise<void> {
   }
 }
 
-/** 开始一个全新会话（空历史） */
-function startNewSession(): void {
+/** 中止当前轮：切会话/新对话时避免旧 SSE 继续往新页面写 token。 */
+function abortActiveTurn(): void {
+  activeTurn.value?.controller.abort()
+  activeTurn.value = null
+  isPending.value = false
+  currentStage.value = ''
+  confirmRequest.value = null
+  isConfirming.value = false
+  clarifyPanel.value = null
+  isClarifying.value = false
+}
+
+/** 把 kb_id/name 转成侧栏与选择器共用的 KB 对象；详情页直链时知识库可能还没加载。 */
+function fallbackKb(id: string | null, name: string | null): KnowledgeBase | null {
+  if (!id) return null
+  return (
+    knowledgeStore.byId(id) ?? {
+      id,
+      name: name || '知识库',
+      description: '',
+      status: 'active',
+      documentCount: 0,
+      createdAt: '',
+      updatedAt: '',
+    }
+  )
+}
+
+/** 从 ?kb= 读取预选知识库（知识库详情页「用它对话」入口）。 */
+function kbFromQuery(): KnowledgeBase | null {
+  const raw = route.query.kb
+  const id = Array.isArray(raw) ? raw[0] : raw
+  return id ? fallbackKb(id, null) : null
+}
+
+/** 开始一个全新会话（空历史）；preselect 为空时读 ?kb=。 */
+function startNewSession(preselect: KnowledgeBase | null = null): void {
+  abortActiveTurn()
   currentSessionId.value = newSessionId()
   messages.value = [{ role: 'assistant', content: WELCOME, html: renderMarkdown(WELCOME) }]
   products.value = []
   previewPath.value = ''
   previewContent.value = ''
   isPending.value = false
+  sessionStarted.value = false
+  selectedKb.value = preselect ?? kbFromQuery()
+  scopeMenuOpen.value = false
+  scopeQuery.value = ''
+  if (!selectedKb.value) deepSearch.value = false
   void scrollToBottom()
   inputEl.value?.focus()
 }
 
-/** 顶栏「新建会话」：同时清掉 URL 上的 session，刷新后不会再回到旧会话 */
+/** 顶栏「新建会话」：保留当前知识库，清掉 URL 上的 session。 */
 function startFreshSession(): void {
-  startNewSession()
+  const kb = selectedKb.value
+  startNewSession(kb)
   if (!route.query.session) return
   const query = { ...route.query }
   delete query.session
   void router.replace({ name: 'chat', query })
 }
 
-/** 删除单个历史会话（垃圾桶按钮）；先用确认弹窗二次确认，删的是当前会话则重置为新会话 */
-function removeSession(sessionId: string): void {
-  if (deletingId.value) return
-  dialog.warning({
-    title: '删除会话',
-    content: '删除后无法恢复，确定删除该会话吗？',
-    positiveText: '删除',
-    negativeText: '取消',
-    onPositiveClick: () => {
-      void doRemoveSession(sessionId)
-    },
-  })
-}
-
-/** 确认后真正执行删除 */
-async function doRemoveSession(sessionId: string): Promise<void> {
-  deletingId.value = sessionId
-  listError.value = ''
-  try {
-    await deleteSession(sessionId)
-    sessions.value = sessions.value.filter((s) => s.session_id !== sessionId)
-    if (sessionId === currentSessionId.value) startNewSession()
-    message.success('会话已删除')
-  } catch (err) {
-    listError.value = (err as Error).message
-    message.error((err as Error).message)
-  } finally {
-    deletingId.value = ''
-  }
-}
-
-/** 打开一个历史会话：加载最近消息并继续提问 */
+/** 打开一个历史会话：加载最近消息与锁定的知识库范围。 */
 async function openSession(sessionId: string): Promise<void> {
   if (sessionId === currentSessionId.value) return
+  abortActiveTurn()
   currentSessionId.value = sessionId
+  sessionStarted.value = true
+  selectedKb.value = null
   isHistoryLoading.value = true
   try {
     const history = await fetchHistory(sessionId)
+    selectedKb.value = fallbackKb(history.kb_id, history.kb_name)
+    if (!selectedKb.value) deepSearch.value = false
     // 后端已限制 50 轮，前端再切片兜底；历史无欢迎语；assistant 消息预渲染 markdown
-    messages.value = history
+    messages.value = history.messages
       .slice(-100)
       .map(
         (m: HistoryMessage): ChatMsg => ({
@@ -307,6 +305,66 @@ async function openSession(sessionId: string): Promise<void> {
     await scrollToBottom()
     inputEl.value?.focus()
     void loadProducts()
+  }
+}
+
+/** 会话首轮后锁定知识库；流式/中断期间也不允许改。 */
+const canChangeScope = computed(
+  () =>
+    !sessionStarted.value &&
+    !isPending.value &&
+    !isHistoryLoading.value &&
+    !confirmRequest.value &&
+    !clarifyPanel.value,
+)
+
+/** 输入框左下角的知识库选择弹层：按名称过滤。 */
+const filteredKbs = computed(() => {
+  const keyword = scopeQuery.value.trim().toLowerCase()
+  if (!keyword) return knowledgeStore.sortedBases
+  return knowledgeStore.sortedBases.filter((kb) =>
+    `${kb.name} ${kb.description}`.toLowerCase().includes(keyword),
+  )
+})
+
+const inputPlaceholder = computed(() => {
+  if (clarifyPanel.value) return '也可直接输入新问题，自动取消本轮澄清'
+  return selectedKb.value
+    ? `关于《${selectedKb.value.name}》，想问点什么？`
+    : '直接输入问题；也可点左下角 + 选择知识库'
+})
+
+const scopeButtonLabel = computed(
+  () => selectedKb.value?.name || (sessionStarted.value ? '简单对话' : '添加知识库'),
+)
+
+function toggleScopeMenu(): void {
+  if (!canChangeScope.value) return
+  scopeMenuOpen.value = !scopeMenuOpen.value
+  modelMenuOpen.value = false
+  if (scopeMenuOpen.value) {
+    scopeQuery.value = ''
+    // 打开弹层时拉一次最新 KB 列表，避免别的页面刚创建/删除后看到旧数据
+    void knowledgeStore.refresh().catch(() => {})
+  }
+}
+
+function selectKb(kb: KnowledgeBase): void {
+  selectedKb.value = kb
+  scopeMenuOpen.value = false
+  scopeQuery.value = ''
+}
+
+function clearKb(): void {
+  selectedKb.value = null
+  scopeMenuOpen.value = false
+  scopeQuery.value = ''
+  deepSearch.value = false
+  // 清掉入口带来的 ?kb=，否则下一次新建会话又会把它预选回来
+  if (route.query.kb) {
+    const query = { ...route.query }
+    delete query.kb
+    void router.replace({ name: 'chat', query })
   }
 }
 
@@ -351,9 +409,15 @@ function buildHandlers(pending: ChatMsg) {
     },
     onDone: (sessionId: string) => {
       currentSessionId.value = sessionId
+      sessionStarted.value = true
       currentStage.value = ''
-      // 新会话首轮后入列 / 已有会话 preview 更新
-      void loadSessions()
+      // 新会话首轮后入列 / 已有会话标题与时间更新
+      void assistantStore.refresh()
+      // URL 写回 session（去掉 new），刷新后能恢复同一会话
+      const query = { ...route.query }
+      delete query.new
+      query.session = sessionId
+      void router.replace({ name: 'chat', query })
     },
     onError: (message: string) => {
       pending.content = message
@@ -395,7 +459,7 @@ function buildHandlers(pending: ChatMsg) {
 /** 发送一轮对话（SSE 流式：答案打字机 + 里程碑可确认写文件/回答澄清） */
 async function send(): Promise<void> {
   const query = draft.value.trim()
-  if (!query || !textbookName.value) return
+  if (!query) return
   // 正常执行中禁止打断；停在澄清反问时允许直接输入新问题（后端自动取消本轮澄清再跑新问题）
   if (isPending.value && !clarifyPanel.value) return
 
@@ -412,12 +476,15 @@ async function send(): Promise<void> {
   }
 
   draft.value = ''
+  sessionStarted.value = true
+  scopeMenuOpen.value = false
   messages.value.push({ role: 'user', content: query })
   // 占位消息：reactive 包装，token 逐字追加到 content（打字机效果）
   const pending = reactive<ChatMsg>({ role: 'assistant', content: '', html: '' })
   messages.value.push(pending)
   const handlers = buildHandlers(pending)
-  activeTurn.value = { pending, handlers }
+  const turn: ActiveTurn = { pending, handlers, controller: new AbortController() }
+  activeTurn.value = turn
   isPending.value = true
   currentStage.value = ''
   confirmRequest.value = null
@@ -426,18 +493,21 @@ async function send(): Promise<void> {
 
   try {
     await streamChat(
-      textbookName.value,
+      selectedKb.value?.id ?? null,
       query,
       currentSessionId.value || undefined,
       handlers,
       undefined,
       currentModel(),
       undefined,
-      deepSearch.value,
+      selectedKb.value ? deepSearch.value : false,
+      turn.controller.signal,
     )
+    if (activeTurn.value !== turn) return
     // 若因写盘确认/澄清反问被中断，后端发对应事件后即结束本流；此处不结束，等待用户回应
     if (!confirmRequest.value && !clarifyPanel.value) await finishTurn()
   } catch (err) {
+    if (activeTurn.value !== turn || (err as Error).name === 'AbortError') return
     pending.content = (err as Error).message
     pending.error = true
     await finishTurn()
@@ -458,17 +528,29 @@ async function submitClarify(): Promise<void> {
   isClarifying.value = true
   clarifyPanel.value = null // 立即隐藏面板：一次提交即进入处理中，不再残留
   try {
-    await streamChat(textbookName.value, '', panel.sessionId, turn.handlers, undefined, currentModel(), answers)
+    await streamChat(
+      selectedKb.value?.id ?? null,
+      '',
+      panel.sessionId,
+      turn.handlers,
+      undefined,
+      currentModel(),
+      answers,
+      undefined,
+      turn.controller.signal,
+    )
+    if (activeTurn.value !== turn) return
     // 续跑途中可能再弹新澄清/写盘确认；均无则正常收尾
     if (!confirmRequest.value && !clarifyPanel.value) await finishTurn()
   } catch (err) {
+    if (activeTurn.value !== turn || (err as Error).name === 'AbortError') return
     turn.pending.content = (err as Error).message
     turn.pending.error = true
     await finishTurn()
   }
 }
 
-/** 写盘确认的续跑：以 decision 走 /study/chat 续跑同一线程（已无独立 resume 端点） */
+/** 写盘确认的续跑：以 decision 走 /assistant/chat 续跑同一线程（已无独立 resume 端点） */
 async function resumeTurn(approved: boolean): Promise<void> {
   const turn = activeTurn.value
   const sessionId = confirmRequest.value?.sessionId
@@ -477,10 +559,22 @@ async function resumeTurn(approved: boolean): Promise<void> {
   isConfirming.value = true
   confirmRequest.value = null // 立即隐藏确认条：一次点击即进入处理中，不再残留
   try {
-    await streamChat(textbookName.value, '', sessionId, turn.handlers, approved ? 'approve' : 'reject', currentModel())
+    await streamChat(
+      selectedKb.value?.id ?? null,
+      '',
+      sessionId,
+      turn.handlers,
+      approved ? 'approve' : 'reject',
+      currentModel(),
+      undefined,
+      undefined,
+      turn.controller.signal,
+    )
+    if (activeTurn.value !== turn) return
     // 后端已对全部 pending 中断统一生效；若续跑途中又发起新一轮写盘会产生新 ask_confirm，挂起等下次确认
     if (!confirmRequest.value) await finishTurn()
   } catch (err) {
+    if (activeTurn.value !== turn || (err as Error).name === 'AbortError') return
     turn.pending.content = (err as Error).message
     turn.pending.error = true
     await finishTurn()
@@ -502,24 +596,6 @@ function fmtSize(n: number): string {
   return `${(n / 1024 / 1024).toFixed(1)} MB`
 }
 
-/** 会话更新时间（ISO → HH:MM，跨天显示 MM-DD） */
-function fmtTime(iso: string | undefined): string {
-  if (!iso) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  const p = (n: number): string => String(n).padStart(2, '0')
-  const today = new Date()
-  const sameDay = d.toDateString() === today.toDateString()
-  return sameDay ? `${p(d.getHours())}:${p(d.getMinutes())}` : `${p(d.getMonth() + 1)}-${p(d.getDate())}`
-}
-
-/** 会话列表预览：最新用户问题，截断到 60 字符（展示整形归前端） */
-function previewOf(s: SessionInfo): string {
-  const q = (s.last_question || '').trim()
-  if (!q) return ''
-  return `我: ${q.length > 60 ? q.slice(0, 60) + '…' : q}`
-}
-
 /** 切换模型：写入本地偏好并更新状态；传 null 回到服务端默认 */
 function selectModel(id: string | null): void {
   modelsStore.select(id)
@@ -534,6 +610,7 @@ function removeModelLocal(id: string): void {
 /** 点击菜单外部关闭（按钮/菜单自身 @click.stop 阻断冒泡） */
 function onDocClick(): void {
   modelMenuOpen.value = false
+  scopeMenuOpen.value = false
 }
 
 /** 新增模型：校验后落库并立即选中，关闭菜单 */
@@ -558,28 +635,12 @@ function submitNewModel(): void {
   modelMenuOpen.value = false
 }
 
-/** 首屏：先载会话列表，再按 URL 的 session 打开旧会话（知识库侧栏入口） */
-async function bootstrapSessions(): Promise<void> {
-  await loadSessions()
-  if (sessionFromQuery.value && sessionFromQuery.value !== currentSessionId.value) {
-    await openSession(sessionFromQuery.value)
-  }
-}
-
-// 同一个 ChatView 实例内切换知识库 / 会话（左侧栏最近对话）时不重建组件：
-// textbook 变了就重置消息并重拉列表；session 变了就加载对应历史。
-watch([textbookName, sessionFromQuery], async ([name, sessionId], [previousName]) => {
-  if (!name) return
-  if (name !== previousName) {
-    studyStore.setTextbook(name)
-    startNewSession()
-    await loadSessions()
-  }
+// 全局侧栏切换会话：URL 的 session 变了就加载对应历史。
+watch(sessionFromQuery, async (sessionId) => {
   if (sessionId && sessionId !== currentSessionId.value) await openSession(sessionId)
 })
 
-// 全局侧栏的「新对话」在 ChatView 实例内只改 query.new，不重建组件；
-// 监听时间戳触发一次全新会话，并清掉旧 session。
+// 全局侧栏「新对话」在当前 ChatView 实例内只改 query.new；监听时间戳开空白会话。
 watch(
   () => route.query.new,
   (value) => {
@@ -587,18 +648,28 @@ watch(
   },
 )
 
-onMounted(() => {
+onMounted(async () => {
   // 锁定视口：整页不随对话增长，仅消息区滚动（离开页面时解锁，见 onBeforeUnmount）
   document.body.classList.add('chat-locked')
   modelsStore.init() // 加载模型偏好（若尚未在应用挂载时初始化）
-  studyStore.setTextbook(textbookName.value)
-  startNewSession() // 新入口默认空会话；URL 带 session 时随后打开历史
-  void bootstrapSessions()
+  if (authStore.user?.id) {
+    try {
+      await knowledgeStore.load(authStore.user.id)
+    } catch {
+      // 知识库列表失败不阻断简单对话；打开选择器时会再试一次
+    }
+  }
+  if (sessionFromQuery.value) {
+    await openSession(sessionFromQuery.value)
+  } else {
+    startNewSession() // 新入口默认空会话；?kb= 时预选知识库
+  }
   startProductsPolling() // 产物轮询，流式生成中自动刷新
-  document.addEventListener('click', onDocClick) // 点模型菜单外部时收起
+  document.addEventListener('click', onDocClick) // 点菜单外部时收起
 })
 
 onBeforeUnmount(() => {
+  abortActiveTurn()
   document.body.classList.remove('chat-locked')
   if (renderTimer !== undefined) {
     window.clearTimeout(renderTimer)
@@ -615,65 +686,13 @@ onBeforeUnmount(() => {
     <!-- 顶栏 -->
     <header class="topbar">
       <button class="back" @click="router.push('/knowledge')">← 知识库</button>
-      <h1 class="book-title" :title="textbookName">{{ displayName }}</h1>
+      <h1 class="book-title" :title="selectedKb?.name || '简单对话'">{{ selectedKb?.name || '简单对话' }}</h1>
       <button class="new-session" @click="startFreshSession">＋ 新建会话</button>
     </header>
 
-    <!-- 三栏主体：会话列表 → 对话区 → 最右产物文件列（当前对话生成资料） -->
+    <!-- 两栏主体：对话区 → 最右产物文件列（当前对话生成资料） -->
     <div class="layout">
-      <!-- 左侧：会话列表 -->
-      <aside class="session-list" aria-label="会话列表">
-        <p class="list-head">
-          会话
-          <span class="list-count" v-if="sessions.length">{{ sessions.length }}</span>
-        </p>
-        <p v-if="listError" class="list-error">{{ listError }}</p>
-        <p v-else-if="isListLoading" class="list-empty">加载中…</p>
-        <p v-else-if="!sessions.length" class="list-empty">还没有历史会话，发一条消息开始吧</p>
-        <ul v-else class="session-items">
-          <li
-            v-for="s in sessions"
-            :key="s.session_id"
-            class="session-row"
-            :class="{ active: s.session_id === currentSessionId }"
-          >
-            <button class="session-item" :title="previewOf(s)" @click="openSession(s.session_id)">
-              <span class="session-preview">{{ previewOf(s) }}</span>
-              <span class="session-meta">
-                <span class="session-time">{{ fmtTime(s.updated_at) }}</span>
-                <span class="session-count">{{ s.message_count }} 条</span>
-              </span>
-            </button>
-            <button
-              class="trash"
-              :disabled="deletingId === s.session_id"
-              :title="'删除会话'"
-              aria-label="删除会话"
-              @click.stop="removeSession(s.session_id)"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                width="14"
-                height="14"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M3 6h18" />
-                <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
-                <path d="M10 11v6" />
-                <path d="M14 11v6" />
-              </svg>
-            </button>
-          </li>
-        </ul>
-      </aside>
-
-      <!-- 右侧：对话区 -->
+      <!-- 对话区 -->
       <section class="chat-main">
         <div ref="messageBody" class="message-body" aria-live="polite" @error.capture="handleImgError">
           <p v-if="isHistoryLoading" class="history-loading">正在加载历史会话…</p>
@@ -749,19 +768,64 @@ onBeforeUnmount(() => {
             v-model="draft"
             class="input"
             rows="2"
-            :placeholder="clarifyPanel ? '也可直接输入新问题，自动取消本轮澄清' : `关于《${displayName}》，想问点什么？`"
+            :placeholder="inputPlaceholder"
             :disabled="(isPending && !clarifyPanel) || isHistoryLoading"
             @keydown="onKeydown"
           />
-          <!-- 输入容器底部工具行：左侧模型选择 + 右侧发送 -->
+          <!-- 输入容器底部工具行：左侧知识库范围 + 模型选择，右侧发送 -->
           <div class="composer-toolbar">
+            <div class="scope-picker">
+              <button
+                class="scope-btn"
+                type="button"
+                :class="{ 'has-kb': !!selectedKb, 'is-open': scopeMenuOpen }"
+                :disabled="!canChangeScope"
+                :title="selectedKb ? `当前知识库：${selectedKb.name}` : '选择本轮检索的知识库（不选即简单对话）'"
+                @click.stop="toggleScopeMenu"
+              >
+                <span class="scope-plus" aria-hidden="true">+</span>
+                <span class="scope-label">{{ scopeButtonLabel }}</span>
+                <span v-if="selectedKb && sessionStarted" class="scope-lock" aria-hidden="true">🔒</span>
+              </button>
+
+              <!-- 知识库选择：单库；首轮后锁定，换库请新开对话 -->
+              <div v-if="scopeMenuOpen" class="scope-menu" @click.stop>
+                <div class="scope-menu-head">
+                  <span class="scope-menu-title">选择知识库</span>
+                  <button class="scope-menu-close" type="button" aria-label="关闭" @click="scopeMenuOpen = false">✕</button>
+                </div>
+                <input v-model="scopeQuery" class="scope-search" type="text" placeholder="搜索知识库…" />
+                <button
+                  class="scope-option"
+                  type="button"
+                  :class="{ active: !selectedKb }"
+                  @click="clearKb"
+                >
+                  <span class="scope-option-name">不选知识库</span>
+                  <small>简单对话</small>
+                </button>
+                <button
+                  v-for="kb in filteredKbs"
+                  :key="kb.id"
+                  class="scope-option"
+                  type="button"
+                  :class="{ active: selectedKb?.id === kb.id }"
+                  @click="selectKb(kb)"
+                >
+                  <span class="scope-option-name">{{ kb.name }}</span>
+                  <small>{{ kb.documentCount }} 篇</small>
+                </button>
+                <p v-if="!filteredKbs.length" class="scope-empty">还没有知识库，先去「知识库」创建并上传资料。</p>
+              </div>
+            </div>
+
             <div class="model-picker">
               <button
                 class="model-btn"
                 type="button"
                 :class="{ 'is-open': modelMenuOpen }"
                 :title="`当前模型：${activeModelLabel}`"
-                @click.stop="modelMenuOpen = !modelMenuOpen"
+                @click.stop="modelMenuOpen = !modelMenuOpen; scopeMenuOpen = false"
               >
                 <span class="model-dot" aria-hidden="true" />
                 <span class="model-label">{{ activeModelLabel }}</span>
@@ -820,8 +884,9 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <!-- 深度检索档：本轮所有教材检索走 HyDE+精排，每次检索多 ~5s，默认关 -->
+            <!-- 深度检索档：选了知识库才有效；本轮所有检索走 HyDE+精排，每次检索多 ~5s -->
             <button
+              v-if="selectedKb"
               class="deep-toggle"
               type="button"
               :class="{ 'is-on': deepSearch }"
@@ -1110,17 +1175,7 @@ onBeforeUnmount(() => {
   color: var(--ink-2);
 }
 
-/* ---------- 左侧会话列表 ---------- */
-.session-list {
-  width: 232px;
-  flex-shrink: 0;
-  border-right: 1px solid var(--line);
-  padding-right: 13px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-}
-
+/* ---------- 产物列表共用样式 ---------- */
 .list-head {
   display: flex;
   align-items: center;
@@ -1159,24 +1214,6 @@ onBeforeUnmount(() => {
   gap: 2px;
 }
 
-/* 行：会话内容 + 垃圾桶按钮并排，active 高亮整行 */
-.session-row {
-  display: flex;
-  align-items: stretch;
-  border-left: 2px solid transparent;
-  border-radius: 7px;
-  transition: background 0.2s var(--ease-out), border-color 0.2s var(--ease-out);
-}
-
-.session-row:hover {
-  background: var(--paper);
-}
-
-.session-row.active {
-  background: var(--accent-soft);
-  border-left-color: var(--accent);
-}
-
 .session-item {
   flex: 1;
   min-width: 0;
@@ -1195,40 +1232,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.session-row.active .session-preview {
-  color: var(--accent-deep);
-  font-weight: 600;
-}
-
-/* 垃圾桶按钮（默认弱化，hover 变红） */
-.trash {
-  flex-shrink: 0;
-  align-self: center;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  margin-right: 6px;
-  background: none;
-  border: none;
-  border-radius: 2px;
-  color: var(--ink-3);
-  opacity: 0.35;
-  transition: color 0.2s var(--ease-out), opacity 0.2s var(--ease-out), background 0.2s var(--ease-out);
-}
-
-.trash:hover:not(:disabled) {
-  opacity: 1;
-  color: var(--bad);
-  background: var(--bad-soft);
-}
-
-.trash:disabled {
-  opacity: 0.2;
-  cursor: not-allowed;
 }
 
 .session-meta {
@@ -1656,6 +1659,159 @@ onBeforeUnmount(() => {
   margin-left: auto;
 }
 
+/* ---------- 知识库范围选择器（左下角） ---------- */
+.scope-picker {
+  position: relative;
+}
+
+.scope-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 220px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: color 0.2s var(--ease-out), border-color 0.2s var(--ease-out), background 0.2s var(--ease-out);
+}
+
+.scope-btn:hover:not(:disabled),
+.scope-btn.is-open,
+.scope-btn.has-kb {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.scope-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.75;
+}
+
+.scope-plus {
+  font-size: 15px;
+  line-height: 1;
+}
+
+.scope-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scope-lock {
+  font-size: 10px;
+  opacity: 0.65;
+}
+
+.scope-menu {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  width: 290px;
+  max-height: 380px;
+  overflow-y: auto;
+  padding: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.14);
+  z-index: 50;
+}
+
+.scope-menu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.scope-menu-title {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  letter-spacing: 0.1em;
+  color: var(--ink-3);
+}
+
+.scope-menu-close {
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 13px;
+  cursor: pointer;
+  padding: 2px 6px;
+}
+
+.scope-menu-close:hover {
+  color: var(--accent);
+}
+
+.scope-search {
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 13px;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.scope-search:focus {
+  border-color: var(--accent);
+}
+
+.scope-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-body);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.scope-option:hover,
+.scope-option.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.scope-option-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scope-option small {
+  flex: 0 0 auto;
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.scope-empty {
+  margin: 8px 2px 2px;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 /* ---------- 模型选择器（左下角） ---------- */
 .model-picker {
   position: relative;
@@ -1977,15 +2133,6 @@ onBeforeUnmount(() => {
 
   .product-list {
     display: none; /* 窄屏不展示产物列，聚焦问答 */
-  }
-
-  .session-list {
-    width: 100%;
-    border-right: none;
-    border-bottom: 1px solid var(--line);
-    padding-right: 0;
-    padding-bottom: 12px;
-    max-height: 200px;
   }
 
   .msg-bubble {

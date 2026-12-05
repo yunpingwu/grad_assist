@@ -16,7 +16,7 @@ def test_settings_loads_all_domains() -> None:
     assert isinstance(s.milvus.uri, str) and s.milvus.uri
     assert isinstance(s.minio.endpoint, str) and isinstance(s.minio.secure, bool)
     assert isinstance(s.postgres.uri, str) and s.postgres.uri
-    assert s.postgres.study_schema and s.postgres.textbook_schema
+    assert s.postgres.assistant_schema and s.postgres.textbook_schema
     assert s.postgres.app_pool_size > 0
     assert s.postgres.app_pool_max_overflow >= 0
     assert s.auth.session_idle_minutes > 0

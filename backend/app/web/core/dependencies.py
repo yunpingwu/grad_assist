@@ -100,10 +100,3 @@ def verify_auth_origin(request: Request) -> None:
     origin = request.headers.get("origin")
     if origin is not None and origin not in auth_config.cors_origin_list:
         raise CsrfValidationFailed()
-
-
-async def get_user_id(
-    context: Annotated[SessionContext, Depends(get_current_session)],
-) -> str:
-    """助手与旧教材目录路由的字符串身份（检索仍以教材名为主键）。"""
-    return str(context.user.id)

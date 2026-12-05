@@ -44,14 +44,14 @@ npm run build                                  # vue-tsc 类型检查 + Vite 构
 - CI 的 pytest job 起 `postgres:17-alpine` 并塞 `ALIBABA_API_KEY=dummy`：`tests/engine` 直接调用 `build_graph` 需要 dummy key；服务图的 `AsyncPostgresSaver` 改为在 FastAPI lifespan 内初始化，import 阶段不再连库。
 - 评测/探针（评测在 `backend/eval/`，探针在 `backend/tools/`，在 `backend/` 下全部 `python -m` 运行）：
   - **ragas 四指标（现行，见 `backend/eval/rag/README.md`）**：`eval.rag.rag <配置>`（生成样本：检索 → 单轮生成）、`eval.rag.evals <配置>`（评测：Context Precision / Recall + Faithfulness / Answer Relevancy）。配置为 `hyb_50`（非深度）/ `rerank`（深度）。
-  - 旧自研指标（待退役）：`eval.retrieval.run_ablation`（检索消融）、`run_multi_user_eval` / `run_agent_eval`（驱动**已启动服务**的 SSE 多轮评测）。
+  - 旧自研指标：`eval.retrieval.run_ablation`（检索消融）。`run_multi_user_eval` / `run_agent_eval` 依赖旧 `textbook_name` 对话接口，已随接口下线删除。
   - 日志探针：`tools.chat_probe`（按 `probe_questions.json` 跑多会话，读 `logs/<日期>/metrics.log` 汇总命中率曲线与压缩事件；想看压缩得用小窗口起服务，见其 docstring）。
 
 ## 架构总览
 
 两条 LangGraph 流水线 + 一套存储（Milvus / PostgreSQL / MinIO / 本地盘），架构图与检索链路见 README。需要读多处代码才能拼出来的部分：
 
-- **问答助手**（`backend/app/engine/assistant/`：`graph.py` / `middleware.py` / `tools/` / `prompts/` / `state.py` / `compaction.py` / `tool_history.py` / `events.py`）：`create_agent` 单层 ReAct，动态提示词与上下文治理全部走 middleware（`graph.py` 的列表就是装配全景图：会话压缩 → 本轮指令 → 历史回收 → 静态壳 → 步数/工具限流/重试/HITL/成本预算护栏）。意图识别已下线，行为选择交给模型在 ReAct 循环里按工具说明自行编排；`assistant` 只依赖共享底座，不被底座反向依赖。
+- **问答助手**（`backend/app/engine/assistant/`：`graph.py` / `middleware.py` / `tools/` / `prompts/` / `state.py` / `compaction.py` / `tool_history.py` / `events.py`）：`create_agent` 单层 ReAct，动态提示词与上下文治理全部走 middleware（`graph.py` 的列表就是装配全景图：会话压缩 → 本轮指令 → 历史回收 → 静态壳 → 步数/工具限流/重试/HITL/成本预算护栏）。意图识别已下线，行为选择交给模型在 ReAct 循环里按工具说明自行编排；`assistant` 只依赖共享底座，不被底座反向依赖。对话范围是单库：Web 按 `kb_id` 校验属主并解析 `collection_name` 写入 state，首轮发送后锁定；`kb_id` 为空即简单对话，检索工具返回提示而不报错。
 - **教材摄入**（`backend/app/engine/ingestion/`）：`prepare → Send(格式) → 并行 parser（md/txt/pdf/docx/pptx/html/unknown）→ finalize → chunk → enrich → index`。IR 落盘、state 只传路径；`enrich` 当前是校验/统计透传；索引只认 `kb_id` 决定的 collection，不写业务表。没有 TOC/页码偏移人工中断。
 - **观测**（`backend/app/engine/trace/`）：横切两条流水线，回调自动采集每次 LLM 调用与工具执行。
 - **基础设施**（`backend/app/engine/infra/`）：只放连接与客户端生命周期（Milvus/MinIO 客户端、checkpoint 的 psycopg 池、LLM 供应商门面）；知识库 collection schema、图片/表格资产、MinerU 适配分别在 `ingestion/utils/`，业务表 SQLAlchemy 引擎在 `web/db/postgres.py`。单例通过 `get_client()` 公共访问器使用，`_client` 是实现细节。
@@ -62,7 +62,7 @@ npm run build                                  # vue-tsc 类型检查 + Vite 构
 - **知识库元数据与摄入任务**（Web 领域）：`knowledge` schema 有 `knowledge_bases`（含 `document_count`）、`documents`（已入库文档名/分块数，仅展示用）与 `ingestion_tasks`（任务状态/阶段/计数/错误）。模型/仓储/服务在 `web/models|repo|services` 的 `ingest/` 域包；上传、后台执行、任务轮询、取消/重试、清空 KB 在 `web/services/ingest/tasks.py`，任务结束后按 Milvus 的 doc_id 集合同步 `knowledge.documents` 并回写 `document_count`；`GET /knowledge-bases/{kb_id}/documents` 供详情页展示。`/knowledge-bases` 与摄入接口按 `auth.users.id` 隔离，Milvus 只存 chunk 向量。
 - **摄入后台执行**：上传落盘到 `backend/uploads/{owner_id}/{kb_id}/{task_id}/`，`asyncio.create_task` 在进程内跑 `build_ingestion_graph`（`astream(stream_mode="values")` 推进阶段）；同一 KB 只允许一个 queued/running 任务；重启时残留任务标 failed，可重试。成功任务自动删临时目录；失败/部分成功/取消保留供重试。
 - **限流与请求体**：slowapi 全局限流器在 `web/core/rate_limit.py`（key 优先 session ID 哈希、回退 IP；登录 10/min、上传 5/min、写接口 60/min），429 统一 `{detail, code}`；`memory://` 只对单进程有效，多 worker 要设 `RATE_LIMIT_STORAGE_URI=redis://...`。`web/core/limits.py` 预检 `Content-Length`，chunked 请求由网关兜底。
-- **认证**：所有客户端走 PG `auth.sessions` 服务端会话（cookie 只放不透明 session ID，库内存 SHA-256；空闲 + 绝对过期，登出/封禁立即生效）。模型在 `web/models/auth/`、数据访问在 `web/repo/auth/`、业务在 `web/services/auth/`、安全原语在 `web/core/security.py`，请求 schema 在 `web/schemas/requests/auth/`、响应 schema 在 `web/schemas/responses/auth/`，异常在 `web/exceptions/auth/` 并由全局 handler 统一映射。助手与旧教材目录路由仍用 `get_user_id`（字符串兼容），新 KB 路由用 `get_current_user_id`（int）。业务表走 `app/web/db/postgres.py` 的 SQLAlchemy AsyncEngine，checkpoint 仍走 `psycopg_pool`。前端 `frontend/src/stores/auth.ts` 只保留用户与 CSRF 令牌内存态；session ID 由后端写 HttpOnly cookie，CSRF 令牌从登录/`/auth/session` 响应体取、写请求回传 `X-CSRF-Token`。`api/http.ts` 只负责注入 CSRF 与 401 跳登录。
+- **认证**：所有客户端走 PG `auth.sessions` 服务端会话（cookie 只放不透明 session ID，库内存 SHA-256；空闲 + 绝对过期，登出/封禁立即生效）。模型在 `web/models/auth/`、数据访问在 `web/repo/auth/`、业务在 `web/services/auth/`、安全原语在 `web/core/security.py`，请求 schema 在 `web/schemas/requests/auth/`、响应 schema 在 `web/schemas/responses/auth/`，异常在 `web/exceptions/auth/` 并由全局 handler 统一映射。所有业务路由统一用 `get_current_user_id`（int）；对话 `thread_id` 仍拼成 `str(user.id):session_id`。业务表走 `app/web/db/postgres.py` 的 SQLAlchemy AsyncEngine，checkpoint 仍走 `psycopg_pool`。前端 `frontend/src/stores/auth.ts` 只保留用户与 CSRF 令牌内存态；session ID 由后端写 HttpOnly cookie，CSRF 令牌从登录/`/auth/session` 响应体取、写请求回传 `X-CSRF-Token`。`api/http.ts` 只负责注入 CSRF 与 401 跳登录。
 
 ## 关键不变量（违反会静默变贵/变错，不报错）
 
@@ -101,7 +101,7 @@ npm run build                                  # vue-tsc 类型检查 + Vite 构
 ### 5. 线程、checkpoint 与 HITL
 
 - 身份以 `auth.users` 为准：只认 session cookie，没有凭证一律 401；对话 `thread_id = user.id:session_id`。不存在匿名或可伪造请求头回退。
-- 对话图用独立 `study` schema（表由 `AsyncPostgresSaver.setup()` 在 lifespan 里创建，连接通过 `search_path` 隔离）；摄入图目前不挂 checkpointer，产物在 work_dir，KB 的 `document_count` 由 Web 上传流程维护，Stage 4 接 Web 时再决定是否恢复 `textbook` schema。
+- 对话图用独立 `assistant` schema（表由 `AsyncPostgresSaver.setup()` 在 lifespan 里创建，连接通过 `search_path` 隔离）；摄入图目前不挂 checkpointer，产物在 work_dir，KB 的 `document_count` 由 Web 上传流程维护，Stage 4 接 Web 时再决定是否恢复 `textbook` schema。
 - 业务表（`auth` / `knowledge`）走 `app/web/db/postgres.py` 的 SQLAlchemy AsyncEngine；表结构由仓库根目录 `sql/init.sql` 管理，应用启动只调用 `init_engine()`，不再在 lifespan 里建表。与 checkpoint 的 `psycopg_pool` 分开（`AsyncPostgresSaver` 只接受 psycopg 池）。
 - `AsyncPostgresSaver` 构造时要求当前线程有运行中的事件循环，所以图和 checkpointer 都在 `app/main.py` 的 lifespan 里 `init_graph`，不能在 import 阶段建。
 - HITL 写盘确认：一轮内所有待确认调用打包进**同一个** interrupt，resume 的 decisions 数必须等于挂起调用数（`app/web/services/assistant/chat.py` 的 `_hanging_write_count` 数 `action_requests`）；数错会抛 "Number of human decisions … does not match" 并卡死线程。
@@ -115,7 +115,7 @@ npm run build                                  # vue-tsc 类型检查 + Vite 构
 
 ### 7. 外部内容边界与 artifact 分工（`app/engine/core/safety.py`）
 
-- 教材/网页/文件正文给模型前一律 `wrap_untrusted` 包边界；**artifact、落盘、前端回显、/history 一律用干净原文**（实时 SSE 与回显都走「优先 artifact、无 artifact 剥标记」）。
+- 教材/网页/文件正文给模型前一律 `wrap_untrusted` 包边界；**artifact、落盘、前端回显、/assistant/history 一律用干净原文**（实时 SSE 与回显都走「优先 artifact、无 artifact 剥标记」）。
 - 输出侧 `detect_prompt_leak` 只留痕告警（`output_leak_suspected`），不拦截。
 
 ### 8. 教材摄入的幂等与重灌
@@ -128,7 +128,7 @@ npm run build                                  # vue-tsc 类型检查 + Vite 构
 
 ### 9. 文件工具沙箱
 
-`MATERIAL_ROOT = <backend>/study`（定义在 `app/engine/core/paths.py`，web 与 engine 共用），目标路径固定为 `study/{教材名}/{task_id}/`；拒绝对路径、`..`、symlink 逃逸；`edit_file` 要求本进程先 `read_file` 过（`_known_files`）。改落盘根只改 `app/engine/core/paths.py` 的常量。
+`MATERIAL_ROOT = <backend>/assistant`（定义在 `app/engine/core/paths.py`，web 与 engine 共用），目标路径固定为 `assistant/u{user_id}/{task_id}/`；拒绝对路径、`..`、symlink 逃逸；`edit_file` 要求本进程先 `read_file` 过（`_known_files`）。改落盘根只改 `app/engine/core/paths.py` 的常量。
 
 ### 10. 业务数据归属 Web
 
@@ -150,15 +150,15 @@ npm run build                                  # vue-tsc 类型检查 + Vite 构
 - `docs/image-chunk-offset-mismatch.md`：图片偏移部分**已修**（Plan A），「非首个子块的代码块丢失」仍是未修项。
 - README 说的检索消融「显著性检验」在**旧的** `eval/retrieval/` 里不存在（只有均值对比）；`run_rewrite_ablation` 依赖已下线的重写链路，新日志样本数为 0。新的 `eval/rag/` 有配对 bootstrap 检验（见其 README 的实测结论）。
 - `docs/java-gateway-design.md` 是**设计中**（未实现）的方案；其中 JWT 只属于未来网关内部令牌，当前 Python 只有浏览器 session。
-- `docs/general-knowledge-base-design.md` 是通用知识库设计稿；PG 用户/服务端 session 与 KB 元数据（`knowledge` schema + `/knowledge-bases`）**已落地**，检索侧仍走旧教材，IR / 策略路由 / 父子块部分未实现。
+- `docs/general-knowledge-base-design.md` 是通用知识库设计稿；PG 用户/服务端 session、KB 元数据（`knowledge` schema + `/knowledge-bases`）与助手单库检索（`kb_id → collection`）**已落地**，IR / 策略路由 / 父子块部分未实现。
 - `docs/ragas-retrieval-eval-design.md` 是评测重构的**设计过程稿**（含 ragas 0.4.3 的踩坑记录：`langchain-community` 必须钉 `<0.4`、collections 指标不能用 `aevaluate`、供应商吞吐顶棚等）；落地后的操作口径以 `eval/rag/README.md` 为准。
 - `docs/eval-dataset-schema.md` 是评测集格式规范（已落地，`eval/rag/datasets/`）。
 
 ## 仓库边界
 
-单仓形态：`backend/`（FastAPI + LangGraph 后端）与 `frontend/`（Vue3 + TypeScript + Pinia，Vite 构建，走浏览器 session cookie + `/study/chat` SSE）**均入库**；`docker/`、`docs/`、`.github/` 服务于整个仓库。
+单仓形态：`backend/`（FastAPI + LangGraph 后端）与 `frontend/`（Vue3 + TypeScript + Pinia，Vite 构建，走浏览器 session cookie + `/assistant/chat` SSE）**均入库**；`docker/`、`docs/`、`.github/` 服务于整个仓库。
 
-以下本地运行数据**不入库**（见 `.gitignore`），改它们不会进 commit：`backend/data/`（评测集与结果）、`backend/textbooks/`、`backend/study/`（助手产物）、`backend/uploads/`（知识库上传暂存与摄入产物）、`backend/logs/`、`backend/scripts/`（一次性评测集构建工具）、`docker/data/`（容器数据；实际部署在仓库外 `/home/ypw/docker/grad_assist/data/`）。
+以下本地运行数据**不入库**（见 `.gitignore`），改它们不会进 commit：`backend/data/`（评测集与结果）、`backend/textbooks/`、`backend/assistant/`（助手产物）、`backend/uploads/`（知识库上传暂存与摄入产物）、`backend/logs/`、`backend/scripts/`（一次性评测集构建工具）、`docker/data/`（容器数据；实际部署在仓库外 `/home/ypw/docker/grad_assist/data/`）。
 
 `backend/mcp/milvus.py` 是给开发期用的只读 Milvus MCP 服务器（查集合元数据与数据），不参与运行时。
 

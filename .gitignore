@@ -44,7 +44,7 @@ Thumbs.db
 # 知识库上传暂存与摄入产物
 /backend/uploads/
 # 复习资料生成产物
-/backend/study/
+/backend/assistant/
 
 # RAG评估结果数据
 /backend/data/

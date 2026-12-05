@@ -165,7 +165,7 @@ def test_compaction_appends_summary_and_advances_bookmark() -> None:
     mw = _middleware()
     messages = [*_turn(1), *_turn(2), *_turn(3), HumanMessage(id="h4", content="第四轮问题")]
 
-    update = asyncio.run(mw.abefore_agent({"messages": messages, "textbook_name": "计算机组成原理"}, None))
+    update = asyncio.run(mw.abefore_agent({"messages": messages, "kb_name": "计算机组成原理"}, None))
 
     assert update is not None
     assert [m.type for m in update["messages"]] == ["human"], "压缩只追加回顾，不删消息"

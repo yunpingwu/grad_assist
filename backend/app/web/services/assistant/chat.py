@@ -27,9 +27,9 @@ from app.web.utils.sse import format_sse
 
 async def prepare_chat(
     *,
-    user_id: str,
+    user_id: int,
     session_id: str | None,
-    textbook_name: str,
+    kb: dict | None,
     query: str,
     deep: bool,
     decision: str | None = None,
@@ -37,22 +37,49 @@ async def prepare_chat(
 ) -> tuple[dict | Command, dict, str]:
     """判定线程是否停在中断，生成本轮图输入与运行配置。
 
-    续跑用 ``Command(resume=...)`` 推进同一线程；停在中断却发来新问题时先自动解锁再重跑。
-    返回 ``(assistant_input, config, session_id)``。
+    知识库范围在会话首轮锁定：已有消息的线程沿用 checkpoint 里的 kb/collection，
+    请求里的 kb 只在新建线程时生效。续跑用 ``Command(resume=...)`` 推进同一线程；
+    停在中断却发来新问题时先自动解锁再重跑。返回 ``(assistant_input, config, session_id)``。
     """
     session_id = session_id or str(uuid.uuid4())
     config = {"configurable": {"thread_id": f"{user_id}:{session_id}"}}
+    snapshot = await get_graph().aget_state(config)
+    values = snapshot.values or {}
+
+    # 已有消息的会话不允许换库：沿用首次选择；新会话才采用请求里的 kb
+    if values.get("messages"):
+        kb_id = values.get("kb_id")
+        kb_name = values.get("kb_name")
+        collection_name = values.get("collection_name")
+        # 范围锁定但名称/文档数可能变化：请求里带同一个 kb 时刷新展示与计数
+        if kb and kb["kb_id"] == kb_id:
+            kb_name = kb["name"] or kb_name
+            collection_name = kb["collection_name"] or collection_name
+            kb_document_count = kb["document_count"]
+        else:
+            kb_document_count = values.get("kb_document_count") or 0
+        workspace = values.get("workspace") or f"u{user_id}"
+    else:
+        kb_id = kb["kb_id"] if kb else None
+        kb_name = kb["name"] if kb else None
+        collection_name = kb["collection_name"] if kb else None
+        kb_document_count = kb["document_count"] if kb else 0
+        workspace = f"u{user_id}"
+
     state: AssistantState = {
-        "user_id": user_id,
+        "user_id": str(user_id),
         "task_id": session_id,
-        "textbook_name": textbook_name,
+        "kb_id": kb_id,
+        "kb_name": kb_name,
+        "collection_name": collection_name,
+        "kb_document_count": kb_document_count,
+        "workspace": workspace,
         "requirement": query,
         "deep": deep,
         "messages": [HumanMessage(content=query)],
     }
 
     # 判断线程是否停在中断（写盘确认 或 澄清反问）
-    snapshot = await get_graph().aget_state(config)
     pending_interrupt = bool(getattr(snapshot, "next", None)) and any(
         task for task in getattr(snapshot, "tasks", ()) if getattr(task, "interrupts", ())
     )

@@ -16,8 +16,7 @@
 
 - **破坏性替换完成**：旧 `load_textbook → split_contents → split → parse_to_md → enrich_md → split_text_and_store`
   已删除；旧教材专用 web 上传/解析路由（`/textbook/upload`、`/textbook/resolve`）也一并移除。旧教材
-  `GET /textbook/list` 后端路由仍在，但新前端已不再调用；检索切换后随旧链路一并删除。旧数据/兼容性
-  按约定不处理。
+  `GET /textbook/list` 后端路由已随旧链路删除（2026-11-29）；旧数据/兼容性按约定不处理。
 - **当前图**（`backend/app/engine/ingestion/pipeline/graph.py`）：
 
   ```
@@ -54,7 +53,7 @@
 - **Web 摄入工作流（P0，2026-11-23）**：
   - 上传：`POST /knowledge-bases/{kb_id}/documents`（multipart `files`），落盘到
     `backend/uploads/{owner_id}/{kb_id}/{task_id}/{files,work}`；限制由 `KnowledgeSettings`
-    （文件数 50 / 单文件 200MB / 总 500MB）控制；另有软配额：每用户 20 个 KB、每 KB 200 份文档。
+    （文件数 50 / 单文件 500MB / 总 500MB）控制；另有软配额：每用户 20 个 KB、每 KB 200 份文档。
   - 任务：`knowledge.ingestion_tasks` 记录 task_id/status/stage/file_count/success_count/
     failed_count/error/时间戳；`web/services/ingest/tasks.py` 用 `asyncio.create_task` 后台跑
     `build_ingestion_graph`，用 `astream(stream_mode="values")` 推进解析→切分→增强→索引阶段。

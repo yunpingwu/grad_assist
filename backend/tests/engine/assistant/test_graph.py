@@ -77,22 +77,22 @@ def test_system_prompt_is_turn_invariant() -> None:
     t3 的 9.7k token 历史 0 复用）。本轮变动改由 ``record_turn_instruction`` 放尾部。
     """
     states = [
-        {"requirement": "什么是指针?", "textbook_name": "T1"},
-        {"requirement": "再来十道题", "textbook_name": "C语言程序设计"},
-        {"requirement": "帮我整理成笔记", "textbook_name": "数据结构"},
+        {"requirement": "什么是指针?", "kb_name": "T1"},
+        {"requirement": "再来十道题", "kb_name": "C语言程序设计"},
+        {"requirement": "帮我整理成笔记", "kb_name": "数据结构"},
     ]
     rendered = [_render_system_prompt(s) for s in states]
     assert all(r == rendered[0] for r in rendered), "system prompt 随本轮 state 变了，跨轮前缀必丢"
     assert "{" not in rendered[0], "模板占位符没被替换干净"
     for state in states:
         assert state["requirement"] not in rendered[0], "任务目标漏进静态壳"
-        assert state["textbook_name"] not in rendered[0], "知识库名漏进静态壳"
+        assert state["kb_name"] not in rendered[0], "知识库名漏进静态壳"
 
 
 def test_turn_instruction_renders_knowledge_base_and_goal() -> None:
     """本轮指令只装每轮变动的内容：当前知识库与用户原话。"""
     content = graph._render_turn_instruction(
-        {"requirement": "解释一下快速排序的划分过程", "textbook_name": "数据结构"}
+        {"requirement": "解释一下快速排序的划分过程", "kb_name": "数据结构"}
     )
     assert "当前知识库：《数据结构》" in content
     assert "解释一下快速排序的划分过程" in content
@@ -101,8 +101,14 @@ def test_turn_instruction_renders_knowledge_base_and_goal() -> None:
 
 def test_turn_instruction_falls_back_when_requirement_empty() -> None:
     """requirement 缺失时也要渲染出可执行的兜底目标，不留空段。"""
-    content = graph._render_turn_instruction({"textbook_name": "T"})
+    content = graph._render_turn_instruction({"kb_name": "T"})
     assert "回答用户当前问题" in content and "《T》" in content
+
+
+def test_turn_instruction_marks_simple_chat_without_kb() -> None:
+    """未选知识库时明确告知模型走简单对话，不检索本地资料。"""
+    content = graph._render_turn_instruction({"requirement": "你好"})
+    assert "未选择知识库" in content and "简单对话" in content
 
 
 def test_turn_instruction_recorded_into_state_once() -> None:
@@ -114,7 +120,7 @@ def test_turn_instruction_recorded_into_state_once() -> None:
     """
     state = {
         "requirement": "本轮问题",
-        "textbook_name": "T",
+        "kb_name": "T",
         "messages": [HumanMessage(content="上一轮问题"), AIMessage(content="上一轮回答"), HumanMessage(content="本轮问题")],
     }
     update = asyncio.run(graph.record_turn_instruction.abefore_agent(state, None))
@@ -130,7 +136,7 @@ def test_turn_instruction_not_appended_twice_in_one_turn() -> None:
     """同一轮重入（resume 回同一线程）不重复追加：内容一致即视为已落定。"""
     state = {
         "requirement": "本轮问题",
-        "textbook_name": "T",
+        "kb_name": "T",
         "messages": [HumanMessage(content="本轮问题")],
     }
     first = asyncio.run(graph.record_turn_instruction.abefore_agent(state, None))["messages"][0]

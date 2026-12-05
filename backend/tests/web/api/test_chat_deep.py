@@ -37,7 +37,7 @@ def _run(monkeypatch, req: ChatRequest) -> list:
     monkeypatch.setattr(svc.lifecycle, "assistant_graph", _FakeGraph())
     monkeypatch.setattr(svc.chat, "stream_assistant", _fake_stream)
     monkeypatch.setattr(svc.chat, "flush_metrics", svc.chat.end_request)
-    resp = asyncio.run(route.chat(req, user_id="u1"))
+    resp = asyncio.run(route.chat(req, user_id=1))
     asyncio.run(_drain(resp))
     return seen
 
@@ -49,12 +49,12 @@ async def _drain(resp) -> None:
 
 def test_chat_defaults_to_fast_retrieval() -> None:
     """请求不带 deep 时默认关：深度档增量近 5s，不能让缺省请求白付。"""
-    assert ChatRequest(textbook_name="C语言程序设计", query="指针是什么").deep is False
+    assert ChatRequest(query="指针是什么").deep is False
 
 
 def test_chat_passes_deep_into_graph_state(monkeypatch) -> None:
     """前端传 deep=True 时，图输入的 state 必须带上同名的 deep，工具才取得到。"""
-    seen = _run(monkeypatch, ChatRequest(textbook_name="C语言程序设计", query="指针是什么", deep=True))
+    seen = _run(monkeypatch, ChatRequest(query="指针是什么", deep=True))
 
     assert len(seen) == 1
     assistant_input = seen[0]

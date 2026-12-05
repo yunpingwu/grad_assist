@@ -128,7 +128,7 @@ def register_textbook(textbook_name: str, collection_name: str, chunk_count: int
     client.flush(REGISTRY_COLLECTION)
     # 登记即数据变更提交点：失效该教材的映射与章节结构缓存，检索侧即刻可见
     _collection_cache.pop(textbook_name, None)
-    _chapters_cache.pop(textbook_name, None)
+    _chapters_cache.pop(collection_name, None)
     logger.info(f"注册教材: {textbook_name} → {collection_name}（{chunk_count} chunk）")
 
 
@@ -182,32 +182,27 @@ def list_textbooks(page: int = 1, page_size: int = 20) -> dict:
     return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
-def list_chapters(textbook_name: str) -> list[dict]:
-    """列出教材章节结构（按首次出现顺序去重），结果做进程级 10 分钟 TTL 缓存。"""
-    cached = _chapters_cache.get(textbook_name)
+def list_chapters(collection_name: str) -> list[dict]:
+    """列出指定 collection 的章节结构（按首次出现顺序去重），进程内 10 分钟 TTL。"""
+    cached = _chapters_cache.get(collection_name)
     if cached is not None:
         return cached
 
-    chapters = _scan_chapters(textbook_name)
-    _chapters_cache[textbook_name] = chapters
+    chapters = _scan_chapters(collection_name)
+    _chapters_cache[collection_name] = chapters
     return chapters
 
 
-def _scan_chapters(textbook_name: str) -> list[dict]:
-    """全表扫描教材集合聚合章节结构（无缓存的原始实现）。"""
-    collection_name = get_collection_by_name(textbook_name)
-    if not collection_name:
-        raise ValueError(f"教材未登记: {textbook_name}")
-
+def _scan_chapters(collection_name: str) -> list[dict]:
+    """全表扫描 KB collection 的 heading_path，按首个层级聚合成章/节。"""
     client = milvus_client.get_client()
-    # 迭代器分批拉取全部 chapter/section（避免单次 query 1000 条上限截断）
     chapter_order: list[str] = []
     sections_by_chapter: dict[str, list[str]] = {}
     iterator = client.query_iterator(
         collection_name,
         filter="",
         batch_size=100,
-        output_fields=["chapter", "section"],
+        output_fields=["heading_path"],
     )
     while True:
         try:
@@ -217,17 +212,21 @@ def _scan_chapters(textbook_name: str) -> list[dict]:
         if not batch:
             break
         for row in batch:
-            chapter = (row.get("chapter") or "").strip()
-            section = (row.get("section") or "").strip()
-            if not chapter or not section:
+            path = (row.get("heading_path") or "").strip()
+            if not path:
                 continue
+            parts = [part.strip() for part in path.split(">") if part.strip()]
+            if not parts:
+                continue
+            chapter = parts[0]
+            section = " > ".join(parts[1:])
             if chapter not in sections_by_chapter:
                 sections_by_chapter[chapter] = []
                 chapter_order.append(chapter)
-            if section not in sections_by_chapter[chapter]:
+            if section and section not in sections_by_chapter[chapter]:
                 sections_by_chapter[chapter].append(section)
 
-    logger.info(f"教材 {textbook_name} 章节结构: {len(chapter_order)} 章")
+    logger.info(f"collection {collection_name} 章节结构: {len(chapter_order)} 章")
     return [{"chapter": ch, "sections": sections_by_chapter[ch]} for ch in chapter_order]
 
 
@@ -239,6 +238,17 @@ SPARSE_FIELD = "sparse_embedding"
 
 # 混合检索默认返回字段（检索问答需要的标量字段，不含向量）
 SEARCH_OUTPUT_FIELDS = ["text", "chapter", "section", "metadata_json", "block_type"]
+# KB collection 的物理字段（无 chapter/section，用 heading_path 表示位置）
+KB_SEARCH_OUTPUT_FIELDS = [
+    "text",
+    "heading_path",
+    "metadata_json",
+    "block_type",
+    "doc_id",
+    "chunk_index",
+    "page_start",
+    "page_end",
+]
 
 
 def create_hybrid_search_requests(
@@ -360,23 +370,18 @@ def sparse_search(
     return res[0]
 
 
-def query_section_codes(
+def query_heading_codes(
     collection_name: str,
-    chapter: str,
-    section: str,
+    heading_path: str,
     limit: int = 20,
 ) -> list[dict]:
-    """查询某 (chapter, section) 下的代码块记录，供召回后补全正文配码。"""
+    """查询同一 heading_path 下的代码块，供召回后补全正文配码。"""
     client = milvus_client.get_client()
-    safe_chapter = escape_expr_value(chapter)
-    safe_section = escape_expr_value(section)
-    expr = (
-        'block_type == "code" and '
-        f'chapter == "{safe_chapter}" and section == "{safe_section}"'
-    )
+    safe_path = escape_expr_value(heading_path)
+    expr = f'block_type == "code" and heading_path == "{safe_path}"'
     return client.query(
         collection_name,
         filter=expr,
-        output_fields=["id", "text", "chapter", "section", "block_type"],
+        output_fields=["id", "text", "heading_path", "block_type"],
         limit=limit,
     )

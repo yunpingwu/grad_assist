@@ -8,22 +8,22 @@ from app.engine.assistant.tools import chapters
 
 
 def test_list_chapters_formatting(monkeypatch) -> None:
-    def _fake_list(textbook_name: str) -> list[dict]:
-        assert textbook_name == "C语言程序设计"
+    def _fake_list(collection_name: str) -> list[dict]:
+        assert collection_name == "tb_c"
         return [
             {"chapter": "第1章 绪论", "sections": ["1.1 概述"]},
             {"chapter": "第2章 数据类型", "sections": []},
         ]
 
     monkeypatch.setattr(chapters, "_list_chapters", _fake_list)
-    out = asyncio.run(chapters.list_chapters.coroutine(textbook_name="C语言程序设计"))
+    out = asyncio.run(chapters.list_chapters.coroutine(collection_name="tb_c", kb_name="C语言程序设计"))
     assert "- 第1章 绪论（1.1 概述）" in out
     assert "- 第2章 数据类型" in out
 
 
 def test_list_chapters_empty(monkeypatch) -> None:
     monkeypatch.setattr(chapters, "_list_chapters", lambda _: [])
-    out = asyncio.run(chapters.list_chapters.coroutine(textbook_name="任意教材"))
+    out = asyncio.run(chapters.list_chapters.coroutine(collection_name="tb_x"))
     assert "未查到章节结构" in out
 
 
@@ -34,10 +34,16 @@ def test_list_chapters_output_is_bounded(monkeypatch) -> None:
         "_list_chapters",
         lambda _: [{"chapter": "第1章 绪论", "sections": ["1.1 概述"]}],
     )
-    out = asyncio.run(chapters.list_chapters.coroutine(textbook_name="T"))
+    out = asyncio.run(chapters.list_chapters.coroutine(collection_name="tb_t"))
 
     assert out.startswith("〔外部资料·章节 ") and out.endswith("〕")
     assert "- 第1章 绪论（1.1 概述）" in out
+
+
+def test_list_chapters_without_kb_returns_hint() -> None:
+    """未选知识库：不查 Milvus，返回一句提示。"""
+    out = asyncio.run(chapters.list_chapters.coroutine())
+    assert "未选择知识库" in out
 
 
 def test_list_chapters_upstream_failure_raises(monkeypatch) -> None:
@@ -48,4 +54,4 @@ def test_list_chapters_upstream_failure_raises(monkeypatch) -> None:
 
     monkeypatch.setattr(chapters, "_list_chapters", _boom)
     with pytest.raises(RuntimeError, match="章节结构查询失败"):
-        asyncio.run(chapters.list_chapters.ainvoke({"textbook_name": "C语言程序设计"}))
+        asyncio.run(chapters.list_chapters.ainvoke({"collection_name": "tb_c", "kb_name": "C语言程序设计"}))

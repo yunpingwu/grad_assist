@@ -4,8 +4,6 @@ from app.web.exceptions.assistant import (
     ArtifactNotFound,
     AssistantError,
     InvalidArtifactPath,
-    MissingSessionId,
-    MissingTextbookName,
 )
 from app.web.exceptions.auth import (
     AuthenticationRequired,
@@ -70,8 +68,6 @@ __all__ = [
     "KnowledgeImageUnavailable",
     "KnowledgeTableNotFound",
     "KnowledgeTableUnavailable",
-    "MissingSessionId",
-    "MissingTextbookName",
     "TooManyFiles",
     "UnsupportedFileType",
     "UploadTooLarge",

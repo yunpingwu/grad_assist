@@ -74,7 +74,7 @@ async def lifespan(app: FastAPI):
         # AsyncPostgresSaver 构造时要求运行中的事件循环，图只能在 lifespan 内装配；
         # setup() 建表（幂等），必须在接收请求前完成。教材摄入图已删除，新流水线
         # 在 Stage 4 接入 web 后再恢复 textbook/ingestion schema 的 checkpointer。
-        assistant_service.init_graph(postgres_client.get_study_pool())
+        assistant_service.init_graph(postgres_client.get_assistant_pool())
         await assistant_service.setup_checkpointer()
 
         await _warmup_local_models()

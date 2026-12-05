@@ -1,6 +1,6 @@
 """PostgreSQL 连接池与 checkpoint schema 管理（替代原 MongoDB 客户端）。
 
-对话图和摄入图各用一个独立 schema（默认 ``study`` / ``textbook``），
+对话图和摄入图各用一个独立 schema（默认 ``assistant`` / ``textbook``），
 通过连接的 ``search_path`` 把 ``AsyncPostgresSaver`` 建的表隔离开——
 两套图的 thread_id 命名空间互不干扰，删除/列举会话也不会串到另一条流水线。
 """
@@ -18,7 +18,7 @@ from app.engine.core import logger
 # schema 名只允许小写标识符：search_path 里不带引号，大小写会被 PostgreSQL 折叠
 _SCHEMA_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 
-_study_pool: AsyncConnectionPool | None = None
+_assistant_pool: AsyncConnectionPool | None = None
 _textbook_pool: AsyncConnectionPool | None = None
 
 
@@ -73,44 +73,44 @@ async def _ensure_schema(pool: AsyncConnectionPool, schema: str) -> None:
 
 async def open_pools() -> None:
     """初始化两条流水线的连接池与 schema（幂等；应用 lifespan 启动时调用）。"""
-    global _study_pool, _textbook_pool
-    if _study_pool is not None:
+    global _assistant_pool, _textbook_pool
+    if _assistant_pool is not None:
         return
 
-    study_schema = _schema_name(postgres_config.study_schema)
+    assistant_schema = _schema_name(postgres_config.assistant_schema)
     textbook_schema = _schema_name(postgres_config.textbook_schema)
-    if study_schema == textbook_schema:
-        raise ValueError("POSTGRES_STUDY_SCHEMA 与 POSTGRES_TEXTBOOK_SCHEMA 不能相同")
+    if assistant_schema == textbook_schema:
+        raise ValueError("POSTGRES_ASSISTANT_SCHEMA 与 POSTGRES_TEXTBOOK_SCHEMA 不能相同")
 
     try:
-        _study_pool = await _open_pool(study_schema)
+        _assistant_pool = await _open_pool(assistant_schema)
         _textbook_pool = await _open_pool(textbook_schema)
-        await _ensure_schema(_study_pool, study_schema)
+        await _ensure_schema(_assistant_pool, assistant_schema)
         await _ensure_schema(_textbook_pool, textbook_schema)
     except Exception:
         await close_pools()
         raise
 
-    logger.info(f"PostgreSQL 连接池已就绪（schemas: {study_schema}, {textbook_schema}）")
+    logger.info(f"PostgreSQL 连接池已就绪（schemas: {assistant_schema}, {textbook_schema}）")
 
 
 async def close_pools() -> None:
     """关闭连接池（幂等）。"""
-    global _study_pool, _textbook_pool
-    if _study_pool is not None:
-        await _study_pool.close()
-        _study_pool = None
+    global _assistant_pool, _textbook_pool
+    if _assistant_pool is not None:
+        await _assistant_pool.close()
+        _assistant_pool = None
     if _textbook_pool is not None:
         await _textbook_pool.close()
         _textbook_pool = None
     logger.info("PostgreSQL 连接池已关闭")
 
 
-def get_study_pool() -> AsyncConnectionPool:
+def get_assistant_pool() -> AsyncConnectionPool:
     """取对话图的连接池；未初始化时给出明确错误（而不是 None 上的属性错误）。"""
-    if _study_pool is None:
+    if _assistant_pool is None:
         raise RuntimeError("PostgreSQL 连接池尚未初始化（应在 FastAPI lifespan 中调用 open_pools）")
-    return _study_pool
+    return _assistant_pool
 
 
 def get_textbook_pool() -> AsyncConnectionPool:
@@ -120,6 +120,6 @@ def get_textbook_pool() -> AsyncConnectionPool:
     return _textbook_pool
 
 
-def study_schema() -> str:
+def assistant_schema() -> str:
     """校验并返回对话图 schema 名；业务查询用它拼受限标识符。"""
-    return _schema_name(postgres_config.study_schema)
+    return _schema_name(postgres_config.assistant_schema)

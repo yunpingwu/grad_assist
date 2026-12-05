@@ -301,6 +301,13 @@ function removeKb(): void {
         </div>
         <div class="kb-actions">
           <button
+            class="ghost-btn"
+            type="button"
+            @click="router.push({ name: 'chat', query: { kb: kb.id, new: String(Date.now()) } })"
+          >
+            用它对话
+          </button>
+          <button
             class="primary-btn"
             type="button"
             :disabled="uploading || taskActive"
@@ -502,15 +509,6 @@ function removeKb(): void {
   font-size: 12px;
 }
 
-.kb-type.textbook {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.kb-type.local {
-  background: var(--paper-deep);
-  color: var(--ink-3);
-}
 
 .kb-desc {
   margin-top: 8px;

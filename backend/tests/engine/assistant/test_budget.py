@@ -18,6 +18,7 @@ from langgraph.prebuilt.tool_node import ToolCallRequest
 import app.engine.assistant.graph as graph_mod
 import app.engine.assistant.tools.search as search_mod
 from app.engine.assistant.middleware import SessionBudgetMiddleware
+from app.engine.assistant.state import AssistantState
 from app.engine.assistant.tools.clarify import ask_clarification
 from app.engine.assistant.tools.search import search_textbook
 from app.engine.config import budget_config
@@ -277,7 +278,7 @@ def test_mid_turn_degradation_in_real_loop(monkeypatch) -> None:
     async def _empty_hits(*_a, **_kw):
         return []
 
-    monkeypatch.setattr(search_mod, "search_by_query", _empty_hits)
+    monkeypatch.setattr(search_mod, "search_by_query_in_collection", _empty_hits)
     monkeypatch.setattr(search_mod, "_enrich_hits_with_section_codes", lambda _tb, hits: hits)
 
     model = _RecordingScriptedModel(
@@ -297,13 +298,19 @@ def test_mid_turn_degradation_in_real_loop(monkeypatch) -> None:
         model=model,
         tools=[search_textbook, ask_clarification],
         middleware=[SessionBudgetMiddleware(cost_fn=_fake_cost)],
+        state_schema=AssistantState,
         checkpointer=InMemorySaver(),
     )
     config = {"configurable": {"thread_id": "t-budget"}}
 
     start_request("s-budget", "q")
     try:
-        out = asyncio.run(assistant.ainvoke({"messages": [HumanMessage(content="二叉树遍历")]}, config=config))
+        out = asyncio.run(assistant.ainvoke({
+            "messages": [HumanMessage(content="二叉树遍历")],
+            "collection_name": "tb_c",
+            "kb_name": "T",
+            "requirement": "二叉树遍历",
+        }, config=config))
     finally:
         end_request()
 

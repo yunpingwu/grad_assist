@@ -42,13 +42,19 @@ def assistant_system_prompt(request: ModelRequest) -> str:
 
 
 def _render_turn_instruction(state: dict) -> str:
-    """渲染「本轮指令」正文：当前知识库 + 用户本轮目标。
+    """渲染「本轮指令」正文：当前知识库（或简单对话）+ 用户本轮目标。
 
     只有每轮会变的内容才放这里；稳定规则一律留在静态壳，否则每次换轮都会切断历史前缀。
     """
+    kb_name = state.get("kb_name")
+    scope = (
+        f"当前知识库：《{kb_name}》。"
+        if kb_name
+        else "当前未选择知识库（简单对话，不检索本地资料）。"
+    )
     requirement = state.get("requirement") or "回答用户当前问题。"
     return PromptTemplate.from_template(load_assistant_prompt("turn")).format(
-        textbook_name=state.get("textbook_name") or "（未指定）",
+        scope=scope,
         requirement=requirement,
     )
 

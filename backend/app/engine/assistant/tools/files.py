@@ -1,4 +1,4 @@
-"""文件工具：在 ``MATERIAL_ROOT/{知识库名}/{task_id}/`` 沙箱内读写、修改文本文件。
+"""文件工具：在 ``MATERIAL_ROOT/{workspace}/{task_id}/`` 沙箱内读写、修改文本文件。
 
 拒绝绝对路径、``..`` 与 symlink 逃逸；模型可自愈的错误返回一句指引，真故障才抛异常。
 """
@@ -29,9 +29,9 @@ _locks: dict[Path, threading.Lock] = {}
 _locks_guard = threading.Lock()
 
 
-def _resolve(textbook_name: str | None, task_id: str | None, filename: str) -> Path:
+def _resolve(workspace: str | None, task_id: str | None, filename: str) -> Path:
     """解析沙箱内目标路径；文件名非法或越出任务目录时抛 ValueError。"""
-    root = (MATERIAL_ROOT / (textbook_name or "") / (task_id or "")).resolve()
+    root = (MATERIAL_ROOT / (workspace or "") / (task_id or "")).resolve()
     if not filename or "\x00" in filename or Path(filename).is_absolute():
         raise ValueError(f"文件名非法（filename 只能用任务目录内的相对路径，如「第3章/总结.md」）: {filename!r}")
     path = root
@@ -54,11 +54,11 @@ def _lock_for(path: Path) -> threading.Lock:
 async def write_file(
     filename: str,
     content: str,
-    textbook_name: Annotated[str, InjectedState("textbook_name")] = None,
+    workspace: Annotated[str, InjectedState("workspace")] = None,
     task_id: Annotated[str, InjectedState("task_id")] = None,
 ) -> str:
     """创建或整体覆盖文本文件（自动建父目录），仅当用户要求保存资料时使用。"""
-    path = _resolve(textbook_name, task_id, filename)
+    path = _resolve(workspace, task_id, filename)
     path.parent.mkdir(parents=True, exist_ok=True)
     # 「临时文件 + os.replace」原子落盘（同目录保证同文件系统 rename）
     with _lock_for(path):
@@ -76,11 +76,11 @@ async def write_file(
 async def append_file(
     filename: str,
     content: str,
-    textbook_name: Annotated[str, InjectedState("textbook_name")] = None,
+    workspace: Annotated[str, InjectedState("workspace")] = None,
     task_id: Annotated[str, InjectedState("task_id")] = None,
 ) -> str:
     """向已创建的文本文件末尾追加内容，长文档分段写入时用。"""
-    path = _resolve(textbook_name, task_id, filename)
+    path = _resolve(workspace, task_id, filename)
     if not path.is_file():
         return f"（文件不存在：{filename}——先 write_file 建好这个文件，再 append_file 续写）"
     with _lock_for(path):
@@ -97,11 +97,11 @@ async def read_file(
     filename: str,
     offset: int = 1,
     limit: int = READ_PAGE_LINES,
-    textbook_name: Annotated[str, InjectedState("textbook_name")] = None,
+    workspace: Annotated[str, InjectedState("workspace")] = None,
     task_id: Annotated[str, InjectedState("task_id")] = None,
 ) -> str:
     """按行范围分页读取沙箱内文件（写前检查、续写定位、edit 前必读）。"""
-    path = _resolve(textbook_name, task_id, filename)
+    path = _resolve(workspace, task_id, filename)
     if not path.is_file():
         return f"（文件不存在：{filename}——先用 list_files 看本任务已有哪些文件，或按用户要求新建）"
 
@@ -125,11 +125,11 @@ async def edit_file(
     old_string: str,
     new_string: str,
     replace_all: bool = False,
-    textbook_name: Annotated[str, InjectedState("textbook_name")] = None,
+    workspace: Annotated[str, InjectedState("workspace")] = None,
     task_id: Annotated[str, InjectedState("task_id")] = None,
 ) -> str:
     """对已读过的文件做精确文本替换；old_string 默认要求唯一命中，空 new_string 表示删除。"""
-    path = _resolve(textbook_name, task_id, filename)
+    path = _resolve(workspace, task_id, filename)
     if not path.is_file():
         return f"（文件不存在：{filename}——先 write_file 建好该文件，再编辑）"
     if path not in _known_files:
@@ -164,7 +164,7 @@ async def edit_file(
 
 @tool
 async def list_files(
-    textbook_name: Annotated[str, InjectedState("textbook_name")] = None,
+    workspace: Annotated[str, InjectedState("workspace")] = None,
     task_id: Annotated[str, InjectedState("task_id")] = None,
 ) -> str:
     """查或改已有资料前先定位：列出本任务文件目录内已生成的全部文件。
@@ -172,7 +172,7 @@ async def list_files(
     Returns:
         相对路径 + 字节数清单；目录或目录内无文件时返回「尚未生成任何文件」。
     """
-    root = (MATERIAL_ROOT / (textbook_name or "") / (task_id or "")).resolve()
+    root = (MATERIAL_ROOT / (workspace or "") / (task_id or "")).resolve()
     if not root.is_dir():
         return "（尚未生成任何文件）"
 

@@ -3,10 +3,12 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NConfigProvider, NDialogProvider, NMessageProvider } from 'naive-ui'
+import { useAssistantStore } from './stores/assistant'
 import { useAuthStore } from './stores/auth'
 import { appTheme } from './theme/naive'
 
 const auth = useAuthStore()
+const assistant = useAssistantStore()
 const route = useRoute()
 const router = useRouter()
 const sidebarOpen = ref(false)
@@ -25,14 +27,52 @@ watch(
   },
 )
 
-/** 新对话：在已有对话上下文中重置会话；否则回知识库选择资料。 */
+/** 登录态就绪后拉取全局会话列表；退出登录时清空，避免切账号串数据。 */
+watch(
+  () => [showShell.value, auth.user?.id] as const,
+  ([visible, userId]) => {
+    if (visible && userId) void assistant.refresh()
+    else assistant.reset()
+  },
+  { immediate: true },
+)
+
+/** 新对话：始终进入空白对话；知识库在输入框里选。 */
 function startNewChat(): void {
-  const textbook = route.query.textbook
-  if (route.name === 'chat' && typeof textbook === 'string' && textbook) {
-    void router.push({ name: 'chat', query: { textbook, new: String(Date.now()) } })
-    return
+  void router.push({ name: 'chat', query: { new: String(Date.now()) } })
+}
+
+/** 打开历史对话：URL 带 session，ChatView 负责加载消息与范围。 */
+function openSession(sessionId: string): void {
+  if (route.name === 'chat' && route.query.session === sessionId) return
+  void router.push({ name: 'chat', query: { session: sessionId } })
+}
+
+function isActiveSession(sessionId: string): boolean {
+  return route.name === 'chat' && route.query.session === sessionId
+}
+
+/** 删除历史对话；若删的是当前会话则回到空白对话。 */
+async function removeSession(sessionId: string): Promise<void> {
+  const active = isActiveSession(sessionId)
+  try {
+    await assistant.remove(sessionId)
+    if (active) startNewChat()
+  } catch (err) {
+    console.error('删除会话失败', err)
   }
-  void router.push({ name: 'knowledge' })
+}
+
+/** 侧栏时间：今天显示 HH:MM，跨天显示 MM-DD。 */
+function fmtTime(iso: string | undefined): string {
+  if (!iso) return ''
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  const sameDay = date.toDateString() === new Date().toDateString()
+  return sameDay
+    ? `${pad(date.getHours())}:${pad(date.getMinutes())}`
+    : `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
 
 async function handleLogout(): Promise<void> {
@@ -68,7 +108,7 @@ async function handleLogout(): Promise<void> {
             <nav class="side-top" aria-label="主导航">
               <button
                 class="nav-row nav-action"
-                :class="{ active: route.name === 'chat' }"
+                :class="{ active: route.name === 'chat' && !route.query.session }"
                 type="button"
                 title="开始新对话"
                 @click="startNewChat"
@@ -90,6 +130,39 @@ async function handleLogout(): Promise<void> {
                 <span>知识库</span>
               </router-link>
             </nav>
+
+            <section class="side-history" aria-label="最近对话">
+              <div class="side-history-head">
+                <span>最近对话</span>
+                <span v-if="assistant.loading" class="side-history-state">刷新中</span>
+              </div>
+              <p v-if="assistant.error" class="side-history-empty">{{ assistant.error }}</p>
+              <p v-else-if="assistant.loading && !assistant.sessions.length" class="side-history-empty">加载中…</p>
+              <p v-else-if="!assistant.sessions.length" class="side-history-empty">还没有对话，点「新对话」开始</p>
+              <ul v-else class="side-history-list">
+                <li v-for="item in assistant.sortedSessions" :key="item.session_id" class="history-item">
+                  <button
+                    type="button"
+                    class="history-row"
+                    :class="{ active: isActiveSession(item.session_id) }"
+                    :title="item.title"
+                    @click="openSession(item.session_id)"
+                  >
+                    <span class="history-title">{{ item.title || '新对话' }}</span>
+                    <span class="history-meta">
+                      <span class="history-kb" :class="{ muted: !item.kb_name }">{{ item.kb_name || '简单对话' }}</span>
+                      <span class="history-time">{{ fmtTime(item.updated_at) }}</span>
+                    </span>
+                  </button>
+                  <n-popconfirm @positive-click="removeSession(item.session_id)">
+                    <template #trigger>
+                      <button class="history-del" type="button" title="删除对话" aria-label="删除对话">×</button>
+                    </template>
+                    删除这个对话？
+                  </n-popconfirm>
+                </li>
+              </ul>
+            </section>
 
             <footer class="side-foot">
               <div class="user">
@@ -228,6 +301,133 @@ async function handleLogout(): Promise<void> {
 
 .nav-row.active svg {
   color: var(--accent);
+}
+
+.side-history {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 10px 2px 6px;
+}
+
+.side-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 7px 6px;
+  color: var(--ink-3);
+  font-family: var(--font-body);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.side-history-state {
+  font-weight: 400;
+  letter-spacing: 0;
+}
+
+.side-history-empty {
+  margin: 2px 7px;
+  color: var(--ink-3);
+  font-family: var(--font-body);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.side-history-list {
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.history-item {
+  position: relative;
+}
+
+.history-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 7px 28px 7px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-2);
+  font-family: inherit;
+  text-align: left;
+}
+
+.history-row:hover,
+.history-row.active {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.history-row.active {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.history-title {
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ink-3);
+  font-family: var(--font-body);
+  font-size: 11px;
+}
+
+.history-kb {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-kb.muted {
+  opacity: 0.7;
+}
+
+.history-time {
+  flex: 0 0 auto;
+}
+
+.history-del {
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  display: none;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 15px;
+  line-height: 1;
+  transform: translateY(-50%);
+  cursor: pointer;
+}
+
+.history-item:hover .history-del {
+  display: block;
+}
+
+.history-del:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--ink);
 }
 
 .side-foot {

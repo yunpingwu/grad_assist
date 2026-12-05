@@ -19,7 +19,7 @@ _HITS = [
     {"id": "c2", "entity": {"id": "c2", "chapter": "第3章", "section": "3.2", "block_type": "text",
                             "text": "数组是相同类型元素的集合。"}},
 ]
-_ART = search._build_artifact("C语言程序设计", "指针的用途", True, _HITS, search._format_hits(_HITS))
+_ART = search._build_artifact("kb_1", "C语言程序设计", "指针的用途", True, _HITS, search._format_hits(_HITS))
 
 
 def _tm(msg_id: str, tool_call_id: str, artifact: dict | None, name: str = "search_textbook") -> ToolMessage:

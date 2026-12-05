@@ -8,12 +8,16 @@ from app.web.schemas.requests.assistant import ChatRequest, ClarifyAnswerRequest
 
 def test_overlong_query_rejected() -> None:
     with pytest.raises(ValidationError):
-        ChatRequest(textbook_name="T", query="长" * 2001)
+        ChatRequest(kb_id="kb_1", query="长" * 2001)
 
 
-def test_overlong_textbook_name_rejected() -> None:
+def test_overlong_kb_id_rejected() -> None:
     with pytest.raises(ValidationError):
-        ChatRequest(textbook_name="名" * 201, query="q")
+        ChatRequest(kb_id="k" * 65, query="q")
+
+
+def test_empty_kb_id_means_simple_chat() -> None:
+    assert ChatRequest(query="你好").kb_id is None
 
 
 def test_overlong_clarify_answer_rejected() -> None:
@@ -23,5 +27,5 @@ def test_overlong_clarify_answer_rejected() -> None:
 
 def test_empty_query_still_accepted_for_resume_flows() -> None:
     """回应写盘确认/澄清反问时 query 可留空：长度下限保持 0。"""
-    req = ChatRequest(textbook_name="T", query="", decision="approve")
+    req = ChatRequest(kb_id="kb_1", query="", decision="approve")
     assert req.query == ""

@@ -60,16 +60,28 @@ export type StepItem =
   | { type: 'thought'; content: string }
   | { type: 'tool'; name: string; content?: string }
 
-/** GET /sessions 会话摘要 */
+/** GET /assistant/sessions 会话摘要 */
 export interface SessionInfo {
   session_id: string
+  /** 首条用户提问（侧栏标题）；截断由后端完成 */
+  title: string
   updated_at: string
   message_count: number
   /** 最新用户问题原文；截断等展示整形由前端负责 */
   last_question: string
+  /** 会话锁定的单库；null 表示简单对话 */
+  kb_id: string | null
+  kb_name: string | null
 }
 
-/** GET /history 会话消息 */
+/** GET /assistant/history 会话消息与知识库范围 */
+export interface HistoryResponse {
+  messages: HistoryMessage[]
+  kb_id: string | null
+  kb_name: string | null
+}
+
+/** GET /assistant/history 消息条目 */
 export interface HistoryMessage {
   role: 'user' | 'assistant'
   content: string
@@ -77,7 +89,7 @@ export interface HistoryMessage {
   steps?: StepItem[]
 }
 
-/** 对话模型配置（用户本地偏好）：切换/新增模型用，随 /study/chat 请求传给后端 */
+/** 对话模型配置（用户本地偏好）：切换/新增模型用，随 /assistant/chat 请求传给后端 */
 export interface ModelConfig {
   /** 本地唯一 id（uuid） */
   id: string

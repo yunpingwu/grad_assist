@@ -24,8 +24,15 @@ class AssistantState(TypedDict):
     user_id: NotRequired[str]
     # 任务 ID（thread 后缀，断点续跑用）
     task_id: str
-    # 当前知识库/教材名（检索过滤键 + 落盘目录名）
-    textbook_name: str
+    # 当前知识库（单库；首次发送后锁定）。kb_id 为空即「简单对话」，不检索本地资料
+    kb_id: NotRequired[str | None]
+    kb_name: NotRequired[str | None]
+    # 知识库对应的 Milvus collection（由 Web 层从 PG 解析后传入，engine 不查业务表）
+    collection_name: NotRequired[str | None]
+    # 已入库文档数（0 表示空库，检索工具直接给上传提示，不去打 Milvus）
+    kb_document_count: NotRequired[int]
+    # 文件沙箱工作区（u{user_id}），与 task_id 组成产物目录
+    workspace: NotRequired[str]
     # 用户本轮的要求（原话，渲染进尾部「本轮指令」）
     requirement: str
     # 本轮深度检索档（前端「深度检索」开关传入，per-turn 覆盖）；search_textbook 经 InjectedState 读取

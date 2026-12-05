@@ -42,7 +42,7 @@ flowchart LR
 - **深度路径**：在原查询之外并行生成 HyDE 假设文档向量做第二路召回，RRF（k=60）融合两路结果，再过 BGE-Reranker-large 精排；
 - **上下文控制**（三层，逐层都只动「发给模型的视图」，不动 state 台账）：
   1. **静态壳 + 尾部本轮指令**：system prompt 只装全局静态内容，知识库名/任务目标每轮作为一条尾部 SystemMessage 追加一次——前缀缓存从第一条 token 起命中；
-  2. **往轮原文回收**：轮首把上一轮用过的工具原文换成一句占位（判据是「体积过线 + `artifact` 里存着干净原文」，不认工具名单）；原文随 ToolMessage 的 artifact 落 checkpoint 但不进请求，`/history` 回显仍读得到原文；
+  2. **往轮原文回收**：轮首把上一轮用过的工具原文换成一句占位（判据是「体积过线 + `artifact` 里存着干净原文」，不认工具名单）；原文随 ToolMessage 的 artifact 落 checkpoint 但不进请求，`/assistant/history` 回显仍读得到原文；
   3. **会话压缩**：视图逼近模型窗口一半（`MODEL_CONTEXT_WINDOW` / `DEEPSEEK_CONTEXT_WINDOW` × 50%）时，在轮首把更早的历史收成一份中文回顾置顶，水位线之后的消息原样保留；被压掉的消息留在 state 里，回显与审计不受影响。摘要调用失败时保持完整历史（下轮再试），不会用一条报错顶掉对话。
   另有一道 per-session 成本护栏兜底（轮内不设体积闸门：成批取材料的大任务需要它）。
 
@@ -50,7 +50,7 @@ flowchart LR
 
 - 单一通用提示词：静态壳描述依据、检索策略、工具用法与安全边界，本轮知识库名与任务目标作为尾部指令追加；不做前置意图分类，模型在 ReAct 循环里自行决定检索、章节定位、出题/计划/资料生成等路径；
 - 工具：`search_textbook`（限定当前知识库检索）、`list_chapters`、`write_file`/`edit_file`/`append_file`（资料生成，Human-in-the-loop 写盘确认）、`clarify`（澄清反问）、联网搜索（MCP）；
-- 会话状态经 PostgreSQL checkpointer（`AsyncPostgresSaver`）持久化，`thread_id = user_id:session_id`，支持断流续跑与写盘确认 resume；对话与摄入各用一个独立 schema（`study` / `textbook`）。
+- 会话状态经 PostgreSQL checkpointer（`AsyncPostgresSaver`）持久化，`thread_id = user_id:session_id`，支持断流续跑与写盘确认 resume；对话与摄入各用一个独立 schema（`assistant` / `textbook`）。
 
 ## 技术栈
 
@@ -103,11 +103,14 @@ docker compose --env-file /home/ypw/docker/grad_assist/.env \
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/upload` | 批量上传扫描版教材 PDF |
-| POST | `/resolve` | 执行摄入流水线，SSE 实时进度，支持断点续跑 |
-| GET | `/list` | 教材库列表（分页） |
-| POST | `/study/chat` | 统一对话入口，SSE 事件流（tool/thought/token/ask_confirm/ask_clarify/done） |
-| GET | `/study/files` `/study/file` | 任务产物文件列表与内容读取（路径沙箱校验） |
+| POST | `/auth/register` `/auth/login` `/auth/logout` | 服务端 session 认证（HttpOnly cookie + CSRF） |
+| POST | `/assistant/chat` | 统一对话入口，SSE 事件流（tool/thought/token/ask_confirm/ask_clarify/done）；`kb_id` 为空即简单对话 |
+| GET | `/assistant/sessions` `/assistant/history`；DELETE `/assistant/sessions/{id}` | 当前用户的全部会话、历史消息与删除 |
+| GET | `/assistant/files` `/assistant/file` | 会话产物文件列表与内容读取（路径沙箱校验） |
+| GET/POST/PATCH/DELETE | `/knowledge-bases...` | 知识库 CRUD 与已入库文档列表 |
+| POST | `/knowledge-bases/{kb_id}/documents` | 上传文档并创建摄入任务（202 + task_id） |
+| GET/POST | `/knowledge-bases/{kb_id}/tasks...` | 摄入任务状态、取消、重试与清空 |
+| GET | `/kb-images/...` `/kb-tables/...` | 受属主保护的图片与表格资产 |
 
 ## 评测复现
 
@@ -120,13 +123,9 @@ uv run python -m eval.retrieval.run_ablation
 # 问题重写消融（历史链路复现）：原问句 vs 当年重写问句单路替换 + 双路 RRF 融合
 # 前置重写已下线，此脚本只读旧 metrics.log 复现结论，新日志样本数为 0
 uv run python -m eval.retrieval.run_rewrite_ablation
-
-# 多用户多轮会话评测：50 会话 × 200 轮，含延迟/token/检索触发率统计
-# 需要真实账号：export EVAL_EMAIL=... EVAL_PASSWORD=...
-uv run python -m eval.retrieval.run_multi_user_eval
 ```
 
-> 评测依赖 `backend/data/` 下的题目集与已入库教材。教材 PDF 与评测集全量数据因版权和体积未上传；如需复现，可用自己的教材走 `/upload → /resolve` 摄入后，参照 [backend/eval/retrieval/dataset.py](backend/eval/retrieval/dataset.py) 的格式构造题目。
+> 评测依赖 `backend/data/` 下的题目集与已入库知识库。教材 PDF 与评测集全量数据因版权和体积未上传；如需复现，先用 `/knowledge-bases/{id}/documents` 上传资料，参照 [backend/eval/retrieval/dataset.py](backend/eval/retrieval/dataset.py) 的格式构造题目。
 
 ## 目录结构
 
@@ -149,7 +148,7 @@ backend/
 ├── tests/            # pytest 单测（engine/ 镜像运行时包，web/ 镜像 Web 层）
 ├── data/             # 评测集与结果（不入库）
 ├── textbooks/        # 教材 PDF 与解析产物（不入库）
-├── study/            # 助手产物（不入库）
+├── assistant/        # 助手产物（不入库）
 └── logs/             # 运行日志（不入库）
 frontend/             # Vue 3 + TypeScript 前端（Vite）
 docker/               # Milvus 全家桶 + PostgreSQL + MinIO 编排

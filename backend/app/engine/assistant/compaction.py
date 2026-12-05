@@ -147,7 +147,7 @@ class HistoryCompactionMiddleware(AgentMiddleware[AssistantState]):
             return None
 
         start = time.perf_counter()
-        summary = await self._summarize(dropped, state.get("textbook_name") or "")
+        summary = await self._summarize(dropped, state.get("kb_name") or "未选择知识库（简单对话）")
         mark_stage("compaction_ms", (time.perf_counter() - start) * 1000)
         if not summary:
             return None
@@ -213,10 +213,10 @@ class HistoryCompactionMiddleware(AgentMiddleware[AssistantState]):
             "estimated": estimated,
         }
 
-    async def _summarize(self, dropped: list[AnyMessage], textbook_name: str) -> str:
+    async def _summarize(self, dropped: list[AnyMessage], scope: str) -> str:
         """生成回顾正文；失败或空结果返回空串（调用方据此保持 state 不动）。"""
         prompt = load_assistant_prompt("summary").format(
-            textbook_name=textbook_name or "（未指定）",
+            scope=scope,
             messages=get_buffer_string(dropped, format="xml"),
         )
         try:

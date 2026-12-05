@@ -7,9 +7,9 @@ from pathlib import Path
 from app.engine.core.paths import MATERIAL_ROOT
 
 
-def files(task_id: str, textbook_name: str) -> list[dict]:
+def files(task_id: str, user_id: int) -> list[dict]:
     """列出某任务的全部落盘文件。"""
-    root = (MATERIAL_ROOT / textbook_name / task_id).resolve()
+    root = (MATERIAL_ROOT / f"u{user_id}" / task_id).resolve()
     if not root.is_dir():
         return []
     return [
@@ -19,9 +19,9 @@ def files(task_id: str, textbook_name: str) -> list[dict]:
     ]
 
 
-def read_file(task_id: str, textbook_name: str, path: str) -> dict:
+def read_file(task_id: str, user_id: int, path: str) -> dict:
     """读取文件内容供前端预览；路径校验与 ``tools/files.py`` 同一策略。"""
-    root = (MATERIAL_ROOT / textbook_name / task_id).resolve()
+    root = (MATERIAL_ROOT / f"u{user_id}" / task_id).resolve()
     # 路径防线：拒绝绝对路径 / `..` 逃逸 / symlink 逃逸（与 tools/files.py 同一策略）
     if not path or "\x00" in path or Path(path).is_absolute():
         raise ValueError(f"文件名非法（须为非空相对路径）: {path!r}")

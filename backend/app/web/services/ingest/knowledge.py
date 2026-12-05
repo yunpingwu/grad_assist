@@ -45,6 +45,16 @@ class KnowledgeService:
     async def get_base(self, owner_id: int, kb_id: str) -> dict[str, Any]:
         return _base_dict(await self._owned(owner_id, kb_id))
 
+    async def get_scope(self, owner_id: int, kb_id: str) -> dict[str, Any]:
+        """助手对话用：返回已校验属主的 KB 检索范围（含物理 collection 名）。"""
+        base = await self._owned(owner_id, kb_id)
+        return {
+            "kb_id": base.kb_id,
+            "name": base.name,
+            "collection_name": base.collection_name,
+            "document_count": base.document_count,
+        }
+
     async def list_documents(self, owner_id: int, kb_id: str) -> list[dict[str, Any]]:
         """详情页资料列表；只返回已成功入库的文档。"""
         await self._owned(owner_id, kb_id)

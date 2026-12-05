@@ -15,6 +15,7 @@ from langgraph.prebuilt.tool_node import ToolCallRequest
 
 import app.engine.assistant.graph as graph_mod
 import app.engine.assistant.tools.search as search_mod
+from app.engine.assistant.state import AssistantState
 from app.engine.assistant.tools import search_textbook
 
 
@@ -64,8 +65,14 @@ def _run_tools(rails: list, message: AIMessage) -> list:
         model=_ScriptedModel(messages=iter([message, AIMessage(content="收尾")])),
         tools=[search_textbook],
         middleware=rails,
+        state_schema=AssistantState,
     )
-    out = asyncio.run(assistant.ainvoke({"messages": [HumanMessage(content="二叉树遍历")]}))
+    out = asyncio.run(assistant.ainvoke({
+        "messages": [HumanMessage(content="二叉树遍历")],
+        "collection_name": "tb_c",
+        "kb_name": "T",
+        "requirement": "二叉树遍历",
+    }))
     return [m for m in out["messages"] if m.type == "tool"]
 
 
@@ -86,7 +93,7 @@ def test_bare_exception_does_not_kill_the_run(tool_rails, monkeypatch) -> None:
         calls["n"] += 1
         raise RuntimeError("milvus 连接超时")
 
-    monkeypatch.setattr(search_mod, "search_by_query", _boom)
+    monkeypatch.setattr(search_mod, "search_by_query_in_collection", _boom)
     results = _run_tools(tool_rails, _calls("search_textbook"))
 
     assert calls["n"] == 2, "应原地重试一次"
@@ -103,7 +110,7 @@ def test_tool_call_limit_blocks_excess_calls(tool_rails, monkeypatch) -> None:
         calls["n"] += 1
         return [{"id": "c1", "entity": {"text": "内容", "chapter": "第1章", "section": "1.1"}}]
 
-    monkeypatch.setattr(search_mod, "search_by_query", _hits)
+    monkeypatch.setattr(search_mod, "search_by_query_in_collection", _hits)
     monkeypatch.setattr(search_mod, "_enrich_hits_with_section_codes", lambda _tb, hits: hits)
 
     results = _run_tools(tool_rails, _calls(*["search_textbook"] * 5))

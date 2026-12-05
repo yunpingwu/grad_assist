@@ -106,7 +106,7 @@ com.gradassist.gateway
 
 ### 5.1 为什么必须边读边写
 
-Python `/study/chat` 是 `text/event-stream`：token 一帧一帧推送，最终 `done` 收尾。网关若把整个响应缓存完再转发，会导致：
+Python `/assistant/chat` 是 `text/event-stream`：token 一帧一帧推送，最终 `done` 收尾。网关若把整个响应缓存完再转发，会导致：
 
 - 前端打字机效果失效（整段一次性到达）
 
@@ -139,12 +139,12 @@ Python `/study/chat` 是 `text/event-stream`：token 一帧一帧推送，最终
 ```java
 @RestController
 @RequestMapping("/api")
-public class StudyProxy {
+public class AssistantProxy {
 
     private final WebClient pyClient;      // 指向 Python 内网地址
     private final ModelService modelService;
 
-    @PostMapping("/study/chat")
+    @PostMapping("/assistant/chat")
     public Mono<ServerResponse> chat(ServerHttpRequest req) {
         String userId = AuthContext.requireUserId();   // 过滤器从 JWT 注入
 
@@ -155,7 +155,7 @@ public class StudyProxy {
             .flatMap(body -> {
                 ModelConfig cfg = modelService.resolve(userId, body.modelId());
                 return pyClient.post()
-                    .uri("/study/chat")
+                    .uri("/assistant/chat")
                     .header("X-Internal-Token", INTERNAL_TOKEN)  // 内部信任
                     .header("X-Authenticated-User", userId)      // 仅内网网关写，客户端不可伪造
                     .bodyValue(toPythonBody(body, cfg))
@@ -244,8 +244,8 @@ WebClient pyClient = WebClient.builder()
 
 ## 9. 落地要点与遗留
 
-1. Python 侧改造点：`get_user_id` 依赖由可伪造的客户端头改为「`X-Internal-Token` 校验 + 网关写入的内部认证用户头」；`/study/chat` 的 `model/base_url/api_key` 改为由网关注入。
+1. Python 侧改造点：`get_user_id` 依赖由可伪造的客户端头改为「`X-Internal-Token` 校验 + 网关写入的内部认证用户头」；`/assistant/chat` 的 `model/base_url/api_key` 改为由网关注入。
 2. 前端侧：移除 `utils/models.ts` 中 api\_key 明文；模型列表改走 `GET /api/models`（脱敏）；登录页 + token 存储 + 请求头 `Authorization`。
-3. PostgreSQL 会话迁移：`study` schema 的 thread 从匿名 `user_id` 迁移绑定到账号 `users.id`（老匿名数据一次性归属策略待定）。
+3. PostgreSQL 会话迁移：`assistant` schema 的 thread 从匿名 `user_id` 迁移绑定到账号 `users.id`（老匿名数据一次性归属策略待定）。
 4. 密码找回/改密、多端会话管理等作为后续扩展，不在 v0.1 范围；浏览器 session 已在 Python 过渡层实现（HttpOnly cookie + CSRF），网关落地后由网关或 BFF 接管。
 
