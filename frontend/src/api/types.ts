@@ -13,6 +13,15 @@ export interface KnowledgeBaseInfo {
   updated_at: string
 }
 
+/** GET /knowledge-bases 分页响应；total 是 KB 数，total_documents 是全量文档合计 */
+export interface KnowledgeBasePage {
+  items: KnowledgeBaseInfo[]
+  total: number
+  page: number
+  page_size: number
+  total_documents: number
+}
+
 /** GET /knowledge-bases/{id}/documents 已入库文档 */
 export interface KnowledgeDocumentInfo {
   doc_id: string
@@ -20,6 +29,14 @@ export interface KnowledgeDocumentInfo {
   chunk_count: number
   created_at: string
   updated_at: string
+}
+
+/** GET /knowledge-bases/{id}/documents 分页响应；total 用于分页器，默认每页 10 条 */
+export interface KnowledgeDocumentPage {
+  items: KnowledgeDocumentInfo[]
+  total: number
+  page: number
+  page_size: number
 }
 
 /** 摄入任务状态：queued → running → succeeded/partial/failed/cancelled */

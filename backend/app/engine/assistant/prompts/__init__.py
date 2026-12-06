@@ -1,7 +1,7 @@
 """助手提示词：静态壳、本轮指令、会话回顾、预算收尾。
 
-与 ``app/engine/prompts/`` 分开：那边是摄入/检索能力共用的提示词（图片解说、HyDE 等），
-本目录只随问答助手演进。``load_prompt`` 自带 LRU，开发期改完需重启进程。
+检索能力自己的提示词（HyDE）留在 ``assistant/search/prompts/``；本目录只随问答
+助手演进。``load_prompt`` 自带 LRU，开发期改完需重启进程。
 """
 
 from __future__ import annotations

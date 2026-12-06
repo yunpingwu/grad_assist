@@ -238,7 +238,8 @@ def test_index_publishes_images_and_rewrites_metadata(tmp_path, monkeypatch) -> 
     images = json.loads(rows[0]["metadata_json"])["images"]
     assert images[0]["object_key"] == "kb/kb_test/doc1/images/aaaaaaaaaaaaaaaa.jpg"
     assert images[0]["description"] == "图 1"
-    assert "url" not in images[0]
+    # 检索侧只认 url；发布时必须写入受保护路由（本轮修的就是这条断链）
+    assert images[0]["url"] == "/kb-images/kb_test/doc1/aaaaaaaaaaaaaaaa.jpg"
     assert images[1] == {"description": "图 2", "available": False}
     assert uploaded == [("a.jpg", "kb_test", "doc1")]
     # 有一张失败时不 prune，避免误删旧图

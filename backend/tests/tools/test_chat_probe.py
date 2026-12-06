@@ -157,7 +157,16 @@ def _list_client(names: list[str]) -> httpx.AsyncClient:
     """假 /knowledge-bases：返回给定知识库（httpx.MockTransport，与仓库里假 SSE 同一手法）。"""
 
     def handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=[{"id": f"kb{i}", "name": n} for i, n in enumerate(names)])
+        return httpx.Response(
+            200,
+            json={
+                "items": [{"id": f"kb{i}", "name": n} for i, n in enumerate(names)],
+                "total": len(names),
+                "page": 1,
+                "page_size": 100,
+                "total_documents": 0,
+            },
+        )
 
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 

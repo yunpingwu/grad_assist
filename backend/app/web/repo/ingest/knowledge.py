@@ -4,10 +4,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.web.models import KnowledgeBase, KnowledgeDocument
+
+
+def _like_pattern(query: str) -> str:
+    """把用户输入转成 ILIKE 子串模式；转义 ``%``/``_``/``\\`` 以免被当成通配符。"""
+    escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
 
 
 class KnowledgeRepository:
@@ -16,18 +22,50 @@ class KnowledgeRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def list_bases(self, owner_id: int) -> list[KnowledgeBase]:
-        statement = (
-            select(KnowledgeBase)
-            .where(KnowledgeBase.owner_id == owner_id)
-            .order_by(KnowledgeBase.updated_at.desc())
-        )
+    async def list_bases(
+        self,
+        owner_id: int,
+        *,
+        offset: int = 0,
+        limit: int | None = None,
+        query: str | None = None,
+    ) -> list[KnowledgeBase]:
+        statement = select(KnowledgeBase).where(KnowledgeBase.owner_id == owner_id)
+        if query:
+            pattern = _like_pattern(query)
+            statement = statement.where(
+                or_(
+                    KnowledgeBase.name.ilike(pattern, escape="\\"),
+                    KnowledgeBase.description.ilike(pattern, escape="\\"),
+                )
+            )
+        # kb_id 兜底保证同一时间戳下分页顺序稳定，避免翻页时重复/漏项
+        statement = statement.order_by(
+            KnowledgeBase.updated_at.desc(), KnowledgeBase.kb_id.asc()
+        ).offset(offset)
+        if limit is not None:
+            statement = statement.limit(limit)
         return list((await self._session.execute(statement)).scalars().all())
 
-    async def count_bases(self, owner_id: int) -> int:
+    async def count_bases(self, owner_id: int, *, query: str | None = None) -> int:
         statement = (
             select(func.count()).select_from(KnowledgeBase).where(KnowledgeBase.owner_id == owner_id)
         )
+        if query:
+            pattern = _like_pattern(query)
+            statement = statement.where(
+                or_(
+                    KnowledgeBase.name.ilike(pattern, escape="\\"),
+                    KnowledgeBase.description.ilike(pattern, escape="\\"),
+                )
+            )
+        return int((await self._session.execute(statement)).scalar_one())
+
+    async def sum_documents(self, owner_id: int) -> int:
+        """当前用户全部 KB 的文档数合计（列表页概览用，不随搜索变化）。"""
+        statement = select(
+            func.coalesce(func.sum(KnowledgeBase.document_count), 0)
+        ).where(KnowledgeBase.owner_id == owner_id)
         return int((await self._session.execute(statement)).scalar_one())
 
     async def get_base(self, kb_id: str) -> KnowledgeBase | None:
@@ -59,13 +97,38 @@ class KnowledgeRepository:
     async def delete_base(self, kb_id: str) -> None:
         await self._session.execute(delete(KnowledgeBase).where(KnowledgeBase.kb_id == kb_id))
 
-    async def list_documents(self, kb_id: str) -> list[KnowledgeDocument]:
+    async def list_documents(
+        self,
+        kb_id: str,
+        *,
+        offset: int = 0,
+        limit: int | None = None,
+    ) -> list[KnowledgeDocument]:
         statement = (
             select(KnowledgeDocument)
             .where(KnowledgeDocument.kb_id == kb_id)
             .order_by(KnowledgeDocument.updated_at.desc(), KnowledgeDocument.filename.asc())
         )
+        if limit is not None:
+            statement = statement.offset(offset).limit(limit)
         return list((await self._session.execute(statement)).scalars().all())
+
+    async def count_documents(self, kb_id: str) -> int:
+        statement = (
+            select(func.count())
+            .select_from(KnowledgeDocument)
+            .where(KnowledgeDocument.kb_id == kb_id)
+        )
+        return int((await self._session.execute(statement)).scalar_one())
+
+    async def delete_document(self, kb_id: str, doc_id: str) -> int:
+        result = await self._session.execute(
+            delete(KnowledgeDocument).where(
+                KnowledgeDocument.kb_id == kb_id,
+                KnowledgeDocument.doc_id == doc_id,
+            )
+        )
+        return int(result.rowcount or 0)
 
     async def sync_documents(
         self,

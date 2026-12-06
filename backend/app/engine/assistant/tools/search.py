@@ -9,23 +9,38 @@ from typing import Annotated
 from langchain_core.tools import tool
 from langgraph.prebuilt import InjectedState
 
-from app.engine.config import rerank_config
-from app.engine.core import logger
-from app.engine.core.safety import wrap_untrusted
-from app.engine.ml import agenerate_embeddings
-from app.engine.retrieval.dense import (
+from app.engine.assistant.search.dense import (
     heading_path_expr,
     search_by_query_in_collection,
     search_by_vectors_in_collection,
 )
-from app.engine.retrieval.fusion import rrf_merge
-from app.engine.retrieval.hyde import hyde_doc_generate
-from app.engine.retrieval.rerank import arerank_chunks_weighted
-from app.engine.retrieval.store import KB_SEARCH_OUTPUT_FIELDS, query_heading_codes
+from app.engine.assistant.search.fusion import rrf_merge
+from app.engine.assistant.search.hyde import hyde_doc_generate
+from app.engine.assistant.search.rerank import arerank_chunks_weighted
+from app.engine.assistant.search.store import KB_SEARCH_OUTPUT_FIELDS, query_heading_codes
+from app.engine.config import rerank_config
+from app.engine.core import logger
+from app.engine.core.safety import wrap_untrusted
+from app.engine.ml import agenerate_embeddings
 from app.engine.trace import astage, mark_tool
 
 # 正文内嵌的图片标记：切块时图片行被替换为「【图: 简介】」，此处按简介回绑 url
 _FIGURE_MARK_PATTERN = re.compile(r"【图: (.*?)】")
+# 旧数据 metadata.images 只有 object_key：kb/{kb_id}/{doc_id}/images/{filename}
+_KB_IMAGE_OBJECT_KEY = re.compile(r"^kb/([^/]+)/([^/]+)/images/([^/]+)$")
+
+
+def _image_url(image: dict) -> str:
+    """优先取新数据里的 url；旧数据从 object_key 反推同一受保护路由。"""
+    url = str(image.get("url") or "")
+    if url:
+        return url
+    match = _KB_IMAGE_OBJECT_KEY.match(str(image.get("object_key") or ""))
+    if match is None:
+        return ""
+    kb_id, doc_id, filename = match.groups()
+    return f"/kb-images/{kb_id}/{doc_id}/{filename}"
+
 
 def _collect_hit_images(hit: dict) -> dict[str, str]:
     """提取片段附带的图片映射：正文图标记的简介 → MinIO url。"""
@@ -39,7 +54,7 @@ def _collect_hit_images(hit: dict) -> dict[str, str]:
         return {}
     url_by_desc: dict[str, str] = {}
     for img in meta.get("images", []) or []:
-        url = img.get("url")
+        url = _image_url(img)
         desc = (img.get("description") or "").strip()
         if not url or not desc or desc in url_by_desc:
             continue
@@ -48,14 +63,17 @@ def _collect_hit_images(hit: dict) -> dict[str, str]:
 
 
 def _render_text_entity(entity: dict, url_by_desc: dict[str, str]) -> str:
-    """把图片 url 回绑到正文的「【图: 简介】」标记处。"""
+    """把图片 url 回绑到正文的「【图: 简介】」标记处，输出可直接引用的 Markdown 图片。
+
+    模型看到的是 ``![简介](url)``，决定引用时原样抄进回答即可被前端渲染；
+    未匹配到 url（旧数据/元数据缺失）时保留原图标记，不编造地址。
+    """
     text = (entity.get("text") or "").strip()
     if url_by_desc:
         def _replace(m: re.Match) -> str:
             desc = m.group(1).strip()
             url = url_by_desc.get(desc)
-            # 简介未匹配到 url（旧教材/元数据缺失）时保留原图标记
-            return f"【图: {desc}】({url})" if url else m.group(0)
+            return f"![{desc}]({url})" if url else m.group(0)
 
         text = _FIGURE_MARK_PATTERN.sub(_replace, text)
     return text

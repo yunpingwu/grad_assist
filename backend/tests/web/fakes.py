@@ -64,12 +64,35 @@ class FakeKnowledgeRepository:
         self.commit_count = 0
         self.rollback_count = 0
 
-    async def list_bases(self, owner_id: int) -> list[KnowledgeBase]:
+    async def list_bases(
+        self,
+        owner_id: int,
+        *,
+        offset: int = 0,
+        limit: int | None = None,
+        query: str | None = None,
+    ) -> list[KnowledgeBase]:
         items = [base for base in self.bases.values() if base.owner_id == owner_id]
-        return sorted(items, key=lambda base: base.updated_at, reverse=True)
+        if query:
+            keyword = query.lower()
+            items = [
+                base
+                for base in items
+                if keyword in base.name.lower() or keyword in base.description.lower()
+            ]
+        items.sort(key=lambda base: base.kb_id)
+        items.sort(key=lambda base: base.updated_at, reverse=True)
+        if limit is None:
+            return items[offset:]
+        return items[offset : offset + limit]
 
-    async def count_bases(self, owner_id: int) -> int:
-        return sum(1 for base in self.bases.values() if base.owner_id == owner_id)
+    async def count_bases(self, owner_id: int, *, query: str | None = None) -> int:
+        return len(await self.list_bases(owner_id, query=query))
+
+    async def sum_documents(self, owner_id: int) -> int:
+        return sum(
+            base.document_count for base in self.bases.values() if base.owner_id == owner_id
+        )
 
     async def get_base(self, kb_id: str) -> KnowledgeBase | None:
         return self.bases.get(kb_id)
@@ -110,9 +133,21 @@ class FakeKnowledgeRepository:
         self.bases.pop(kb_id, None)
         await self.delete_documents(kb_id)
 
-    async def list_documents(self, kb_id: str) -> list[KnowledgeDocument]:
+    async def list_documents(
+        self,
+        kb_id: str,
+        *,
+        offset: int = 0,
+        limit: int | None = None,
+    ) -> list[KnowledgeDocument]:
         items = [document for document in self.documents.values() if document.kb_id == kb_id]
-        return sorted(items, key=lambda document: (document.updated_at, document.filename), reverse=True)
+        items.sort(key=lambda document: (document.updated_at, document.filename), reverse=True)
+        if limit is None:
+            return items[offset:]
+        return items[offset : offset + limit]
+
+    async def count_documents(self, kb_id: str) -> int:
+        return sum(1 for document in self.documents.values() if document.kb_id == kb_id)
 
     async def sync_documents(
         self,
@@ -146,6 +181,13 @@ class FakeKnowledgeRepository:
             document.updated_at = now
         for doc_id in set(existing) - set(doc_ids):
             self.documents.pop(doc_id, None)
+
+    async def delete_document(self, kb_id: str, doc_id: str) -> int:
+        document = self.documents.get(doc_id)
+        if document is None or document.kb_id != kb_id:
+            return 0
+        del self.documents[doc_id]
+        return 1
 
     async def delete_documents(self, kb_id: str) -> int:
         doomed = [

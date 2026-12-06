@@ -43,19 +43,19 @@ npm run build                                  # vue-tsc 类型检查 + Vite 构
 - **依赖变更必须 `uv lock` 并提交 `uv.lock`**，CI 用 `uv sync --locked` 会直接失败。CI 的 ruff/uv 版本钉死（`ruff==0.16.3` / `uv==0.11.16`，见 `.github/workflows/ci.yml`），本地版本更旧时 CI 仍可能报错。
 - CI 的 pytest job 起 `postgres:17-alpine` 并塞 `ALIBABA_API_KEY=dummy`：`tests/engine` 直接调用 `build_graph` 需要 dummy key；服务图的 `AsyncPostgresSaver` 改为在 FastAPI lifespan 内初始化，import 阶段不再连库。
 - 评测/探针（评测在 `backend/eval/`，探针在 `backend/tools/`，在 `backend/` 下全部 `python -m` 运行）：
-  - **ragas 四指标（现行，见 `backend/eval/rag/README.md`）**：`eval.rag.rag <配置>`（生成样本：检索 → 单轮生成）、`eval.rag.evals <配置>`（评测：Context Precision / Recall + Faithfulness / Answer Relevancy）。配置为 `hyb_50`（非深度）/ `rerank`（深度）。
-  - 旧自研指标：`eval.retrieval.run_ablation`（检索消融）。`run_multi_user_eval` / `run_agent_eval` 依赖旧 `textbook_name` 对话接口，已随接口下线删除。
+  - **ragas 四指标（现行，见 `backend/eval/rag/README.md`）**：`eval.rag.rag <配置>`（生成样本：检索 → 单轮生成）、`eval.rag.evals <配置>`（评测：Context Precision / Recall + Faithfulness / Answer Relevancy）。配置为 `hyb_50`（非深度）/ `rerank`（深度）。题集里的 `collection` 直接决定检索目标，不再按教材名查注册表。
+  - 旧自研消融 `eval/retrieval/`（`run_ablation` / `run_rewrite_ablation` / `dump_chunks`）已删除；`run_multi_user_eval` / `run_agent_eval` 更早已随旧 `textbook_name` 对话接口下线。
   - 日志探针：`tools.chat_probe`（按 `probe_questions.json` 跑多会话，读 `logs/<日期>/metrics.log` 汇总命中率曲线与压缩事件；想看压缩得用小窗口起服务，见其 docstring）。
 
 ## 架构总览
 
 两条 LangGraph 流水线 + 一套存储（Milvus / PostgreSQL / MinIO / 本地盘），架构图与检索链路见 README。需要读多处代码才能拼出来的部分：
 
-- **问答助手**（`backend/app/engine/assistant/`：`graph.py` / `middleware.py` / `tools/` / `prompts/` / `state.py` / `compaction.py` / `tool_history.py` / `events.py`）：`create_agent` 单层 ReAct，动态提示词与上下文治理全部走 middleware（`graph.py` 的列表就是装配全景图：会话压缩 → 本轮指令 → 历史回收 → 静态壳 → 步数/工具限流/重试/HITL/成本预算护栏）。意图识别已下线，行为选择交给模型在 ReAct 循环里按工具说明自行编排；`assistant` 只依赖共享底座，不被底座反向依赖。对话范围是单库：Web 按 `kb_id` 校验属主并解析 `collection_name` 写入 state，首轮发送后锁定；`kb_id` 为空即简单对话，检索工具返回提示而不报错。
+- **问答助手**（`backend/app/engine/assistant/`：`graph.py` / `middleware.py` / `tools/` / `prompts/` / `search/` / `state.py` / `compaction.py` / `tool_history.py` / `events.py`）：`create_agent` 单层 ReAct，动态提示词与上下文治理全部走 middleware（`graph.py` 的列表就是装配全景图：会话压缩 → 本轮指令 → 历史回收 → 静态壳 → 步数/工具限流/重试/HITL/成本预算护栏）。意图识别已下线，行为选择交给模型在 ReAct 循环里按工具说明自行编排；`assistant` 只依赖共享底座，不被底座反向依赖。对话范围是单库：Web 按 `kb_id` 校验属主并解析 `collection_name` 写入 state，首轮发送后锁定；`kb_id` 为空即简单对话，检索工具返回提示而不报错。`search/` 是知识库检索实现（混合召回 / HyDE / RRF / 精排 / Milvus 访问），只认 `collection_name`。
 - **教材摄入**（`backend/app/engine/ingestion/`）：`prepare → Send(格式) → 并行 parser（md/txt/pdf/docx/pptx/html/unknown）→ finalize → chunk → enrich → index`。IR 落盘、state 只传路径；`enrich` 当前是校验/统计透传；索引只认 `kb_id` 决定的 collection，不写业务表。没有 TOC/页码偏移人工中断。
 - **观测**（`backend/app/engine/trace/`）：横切两条流水线，回调自动采集每次 LLM 调用与工具执行。
 - **基础设施**（`backend/app/engine/infra/`）：只放连接与客户端生命周期（Milvus/MinIO 客户端、checkpoint 的 psycopg 池、LLM 供应商门面）；知识库 collection schema、图片/表格资产、MinerU 适配分别在 `ingestion/utils/`，业务表 SQLAlchemy 引擎在 `web/db/postgres.py`。单例通过 `get_client()` 公共访问器使用，`_client` 是实现细节。
-- **能力层**（`backend/app/engine/retrieval/`）：检索（dense / HyDE / RRF / 精排 / Milvus 存储）被助手与 eval 共用；能力层不得反向 import `assistant`（`tests/test_layering.py` 钉住依赖方向）。
+- **检索子包**（`backend/app/engine/assistant/search/`）：助手内置的知识库检索能力，`tools/search.py` 与 `tools/chapters.py` 直接调用；`eval/rag` 也复用它（分层测试只放行 `app.engine.assistant.search`，助手的图与工具仍不得被 eval 依赖）。检索侧不维护教材名注册表，只按 `collection_name` 访问。
 - **开发探针**（`backend/tools/`）：`chat_probe`、`parse_graph_dump`、`kb_reconcile` 等脚本不进入服务进程导入路径。
 - **Web**（`backend/app/web/`）：按层 + 按业务域组织——`api/`、`services/`、`repo/`、`models/`、`exceptions/` 下统一 `{auth,assistant,ingest}/`；`schemas/requests|responses/{auth,assistant,ingest}/` 是第三层；`core/`（安全原语 / FastAPI 依赖 / 生命周期）、`db/`、`utils/` 为共享设施。新增业务实体在对应域包落位：`models/` 共享同一个 `Base`、`repo/` 只做查询/写入、`services/` 管事务与业务规则。应用实例、lifespan 与 uvicorn 启动同在 `app/main.py`（进程唯一入口，`cd backend && uv run python -m app.main`，不要直接执行文件）；`web/api/router.py` 只汇总 auth / assistant / ingest 三个域路由。
 - **Web 与助手边界**：进程组合根是 `app/main.py`，`web` 是 Web 组合层（api → services → repo / `app.engine`）；`app/engine/assistant/events.py` 只产出领域事件，`web/utils/sse.py` 只拼 SSE 帧；`web/api` 不得直接 import 任何 `app.engine` 模块（`tests/test_layering.py` 路径级钉住）。
@@ -107,10 +107,10 @@ npm run build                                  # vue-tsc 类型检查 + Vite 构
 - HITL 写盘确认：一轮内所有待确认调用打包进**同一个** interrupt，resume 的 decisions 数必须等于挂起调用数（`app/web/services/assistant/chat.py` 的 `_hanging_write_count` 数 `action_requests`）；数错会抛 "Number of human decisions … does not match" 并卡死线程。
 - SSE 事件协议（前端契约）：`tool`/`thought`/`token`/`ask_confirm`/`ask_clarify`/`done`/`error`；摄入侧另有 `message`/`toc`/`ask_offset`/`info`。
 
-### 6. 提示词（`app/engine/assistant/prompts/` 与 `app/engine/prompts/`）
+### 6. 提示词（`app/engine/assistant/prompts/` 与 `app/engine/assistant/search/prompts/`）
 
-- 提示词是 `.prompt` 文件，经 `load_prompt(name)` 读取，**带 lru_cache**——开发期不会热更新，改完要重启进程。
-- 助手自己的提示词在 `app/engine/assistant/prompts/`（`system` 静态壳 / `turn` 本轮指令 / `summary` 会话回顾 / `budget_exhausted`），统一经 `load_assistant_prompt(name)` 读取；摄入与检索能力共用的提示词（图片/代码解说、HyDE）留在 `app/engine/prompts/`。
+- 提示词是 `.prompt` 文件，经 `load_prompt(name, prompts_dir=...)` 读取，**带 lru_cache**——开发期不会热更新，改完要重启进程。`prompts_dir` 必须显式给出，没有全局默认目录。
+- 助手主体提示词在 `app/engine/assistant/prompts/`（`system` 静态壳 / `turn` 本轮指令 / `summary` 会话回顾 / `budget_exhausted`），统一经 `load_assistant_prompt(name)` 读取；HyDE 提示词随检索能力放在 `assistant/search/prompts/`。`app/engine/prompts/` 已删除。
 - 意图行为块已下线：单一静态壳覆盖问答、归纳、计划、出题与资料生成，具体走哪条路由由模型在 ReAct 循环里按工具说明自行决定。
 
 ### 7. 外部内容边界与 artifact 分工（`app/engine/core/safety.py`）
@@ -142,13 +142,13 @@ npm run build                                  # vue-tsc 类型检查 + Vite 构
 - 官方假件：`GenericFakeChatModel`（可造 usage/reasoning）、`InMemorySaver`、`httpx.MockTransport` 假 SSE；文件与日志类用 `tmp_path` + patch 常量（`LOGS_DIR` / `MATERIAL_ROOT`）。
 - 带 lru_cache 的工厂（`get_llm_client`）要在用例前后 `cache_clear()`。
 - 断言写「机制」而非精确耗时（用比较/比例），失败信息用中文说明断的是什么。
-- 需要真实外部环境的一律 `@pytest.mark.integration` 并在缺前置条件时 `pytest.skip`；`tests/web`、`tests/engine`、`tests/eval`、`tests/tools` **必须**能无外部服务跑过。
+- 需要真实外部环境的一律 `@pytest.mark.integration` 并在缺前置条件时 `pytest.skip`；`tests/web`、`tests/engine`、`tests/tools` **必须**能无外部服务跑过（`tests/eval` 已随旧评测删除）。
 
 ## 文档现状（部分陈旧，别照抄）
 
 - `docs/image-caption-design.md`：承诺的「缺 `full_captioned.md` 时回退 `full.md`」**未实现**（缺富化副本的章节直接跳过）。
 - `docs/image-chunk-offset-mismatch.md`：图片偏移部分**已修**（Plan A），「非首个子块的代码块丢失」仍是未修项。
-- README 说的检索消融「显著性检验」在**旧的** `eval/retrieval/` 里不存在（只有均值对比）；`run_rewrite_ablation` 依赖已下线的重写链路，新日志样本数为 0。新的 `eval/rag/` 有配对 bootstrap 检验（见其 README 的实测结论）。
+- 旧检索消融 `eval/retrieval/` 已整体删除（README 里曾提的「显著性检验」与 `run_rewrite_ablation` 都随之消失）。现行评测是 `eval/rag/`，配对 bootstrap 检验见其 README 的实测结论。
 - `docs/java-gateway-design.md` 是**设计中**（未实现）的方案；其中 JWT 只属于未来网关内部令牌，当前 Python 只有浏览器 session。
 - `docs/general-knowledge-base-design.md` 是通用知识库设计稿；PG 用户/服务端 session、KB 元数据（`knowledge` schema + `/knowledge-bases`）与助手单库检索（`kb_id → collection`）**已落地**，IR / 策略路由 / 父子块部分未实现。
 - `docs/ragas-retrieval-eval-design.md` 是评测重构的**设计过程稿**（含 ragas 0.4.3 的踩坑记录：`langchain-community` 必须钉 `<0.4`、collections 指标不能用 `aevaluate`、供应商吞吐顶棚等）；落地后的操作口径以 `eval/rag/README.md` 为准。

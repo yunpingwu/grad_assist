@@ -14,7 +14,7 @@ from app.web.core.dependencies import get_current_user_id, get_knowledge_service
 from app.web.exceptions.handlers import register_exception_handlers
 from app.web.services.ingest import KnowledgeService
 from app.web.services.ingest import knowledge as knowledge_service_module
-from tests.web.fakes import FakeKnowledgeRepository
+from tests.web.fakes import FakeIngestionTaskRepository, FakeKnowledgeRepository
 
 KB_ID = "kb_test"
 DOC_ID = "0123456789abcdef"
@@ -55,7 +55,9 @@ def context(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, dict,
     register_exception_handlers(app)
     app.include_router(images_router)
     app.dependency_overrides[get_current_user_id] = lambda: current_user["id"]
-    app.dependency_overrides[get_knowledge_service] = lambda: KnowledgeService(repository)
+    app.dependency_overrides[get_knowledge_service] = lambda: KnowledgeService(
+        repository, FakeIngestionTaskRepository()
+    )
 
     with TestClient(app) as client:
         asyncio.run(

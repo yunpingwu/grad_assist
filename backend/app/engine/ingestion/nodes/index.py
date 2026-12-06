@@ -248,13 +248,27 @@ async def _publish_images(
         for image in chunk_images:
             description = str(image.get("description") or "")
             if image.get("object_key"):
-                published.append(dict(image))
-                keys.add(str(image["object_key"]))
+                # 已发布过的旧图：补上检索侧真正读取的 url（旧数据可能只有 object_key）
+                object_key = str(image["object_key"])
+                filename = str(image.get("filename") or Path(object_key).name)
+                published.append(
+                    {
+                        **image,
+                        "url": str(image.get("url") or images.build_kb_image_url(kb_id, doc_id, filename)),
+                    }
+                )
+                keys.add(object_key)
                 continue
             url = str(image.get("url") or "")
             metadata, error = uploaded.get(url, (None, None))
             if metadata is not None:
-                published.append({**metadata, "description": description})
+                filename = str(metadata.get("filename") or "")
+                published_image = {**metadata, "description": description}
+                if filename:
+                    published_image.setdefault(
+                        "url", images.build_kb_image_url(kb_id, doc_id, filename)
+                    )
+                published.append(published_image)
                 keys.add(metadata["object_key"])
             else:
                 all_ok = False

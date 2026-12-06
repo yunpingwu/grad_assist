@@ -1,7 +1,7 @@
 """Milvus 连接与通用读写：只保留客户端生命周期和 schema 无关的操作。
 
 知识库 collection 的字段/索引定义在 ``engine.ingestion.utils.knowledge_store``；
-教材注册表与集合名等领域逻辑见 ``app/engine/retrieval/store.py``。
+检索侧的章节聚合与混合检索请求见 ``engine.assistant.search.store``。
 """
 
 import threading
@@ -89,6 +89,12 @@ def delete_by_expr(collection_name: str, expr: str) -> None:
         return
     get_client().delete(collection_name, filter=expr)
     logger.info(f"集合 {collection_name} 已按条件删除: {expr}")
+
+
+def delete_by_field(collection_name: str, field: str, value: str) -> None:
+    """按标量字段等值删除；值按 Milvus 布尔表达式规则转义，避免正文里的引号破坏表达式。"""
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    delete_by_expr(collection_name, f'{field} == "{escaped}"')
 
 
 def _field_counts(collection_name: str, field: str) -> dict[str, int]:

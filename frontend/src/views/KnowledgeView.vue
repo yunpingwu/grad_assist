@@ -5,38 +5,39 @@
  * - 知识库只来自 PG /knowledge-bases；新建/删除/重命名走真实接口
  * - 进入知识库：详情页负责上传与资料管理；对话在 /chat 里选库
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useDialog, useMessage } from 'naive-ui'
-import { useAuthStore } from '../stores/auth'
-import { useKnowledgeStore } from '../stores/knowledge'
+import { listKnowledgeBases } from '../api/knowledge'
+import { toKnowledgeBase, useKnowledgeStore } from '../stores/knowledge'
 import type { KnowledgeBase } from '../stores/knowledge'
 import { kbIconColor } from '../utils/colors'
 
 const router = useRouter()
 const route = useRoute()
-const auth = useAuthStore()
 const knowledge = useKnowledgeStore()
 const dialog = useDialog()
 const message = useMessage()
 
+/** 知识库列表每页 8 个；搜索走后端分页，避免只过滤当前页 */
+const PAGE_SIZE = 8
 const loading = ref(true)
 const loadError = ref('')
 const query = ref('')
+const bases = ref<KnowledgeBase[]>([])
+const page = ref(1)
+const total = ref(0)
+const totalDocuments = ref(0)
+const pageCount = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
+let searchTimer: number | undefined
+/** 搜索/翻页请求序号：只认最后一次响应，避免慢请求覆盖新结果 */
+let requestSeq = 0
 
 /** 新建弹层 */
 const showCreate = ref(false)
 const newName = ref('')
 const newDescription = ref('')
 const formError = ref('')
-
-const filteredBases = computed(() => {
-  const keyword = query.value.trim().toLowerCase()
-  if (!keyword) return knowledge.sortedBases
-  return knowledge.sortedBases.filter((kb) =>
-    `${kb.name} ${kb.description}`.toLowerCase().includes(keyword),
-  )
-})
 
 function initialOf(kb: KnowledgeBase): string {
   return kb.name.trim().slice(0, 1).toUpperCase() || 'K'
@@ -65,10 +66,6 @@ async function submitCreate(): Promise<void> {
     formError.value = '请输入知识库名称'
     return
   }
-  if (knowledge.bases.some((kb) => kb.name === name)) {
-    formError.value = '已有同名知识库，换一个名称吧'
-    return
-  }
   try {
     const kb = await knowledge.create(name, newDescription.value.trim())
     showCreate.value = false
@@ -93,6 +90,8 @@ function removeKb(kb: KnowledgeBase): void {
       try {
         await knowledge.remove(kb.id)
         message.success('知识库已删除')
+        // 删除最后一页的最后一项时后端会把页码夹回上一页
+        await loadPage(page.value)
       } catch (err) {
         message.error((err as Error).message)
       }
@@ -100,19 +99,37 @@ function removeKb(kb: KnowledgeBase): void {
   })
 }
 
-/** 首次进入时拉当前用户的 KB；失败提示，不阻塞页面 */
-async function loadKnowledge(): Promise<void> {
-  if (!auth.user) return
+/** 按当前搜索词拉一页；后端会夹紧越界页码 */
+async function loadPage(targetPage: number = page.value): Promise<void> {
+  const seq = ++requestSeq
   loading.value = true
   loadError.value = ''
   try {
-    await knowledge.load(auth.user.id)
+    const result = await listKnowledgeBases(targetPage, PAGE_SIZE, query.value.trim())
+    if (seq !== requestSeq) return
+    bases.value = result.items.map(toKnowledgeBase)
+    total.value = result.total
+    totalDocuments.value = result.total_documents
+    page.value = result.page
   } catch (err) {
-    loadError.value = (err as Error).message
+    if (seq === requestSeq) loadError.value = (err as Error).message
   } finally {
-    loading.value = false
+    if (seq === requestSeq) loading.value = false
   }
 }
+
+function changePage(next: number): void {
+  if (next === page.value) return
+  void loadPage(next)
+}
+
+/** 搜索防抖：停止输入 250ms 后回到第一页重新查 */
+watch(query, () => {
+  window.clearTimeout(searchTimer)
+  searchTimer = window.setTimeout(() => {
+    void loadPage(1)
+  }, 250)
+})
 
 watch(
   () => [route.query.create, route.query.t],
@@ -123,7 +140,11 @@ watch(
 )
 
 onMounted(() => {
-  void loadKnowledge()
+  void loadPage(1)
+})
+
+onBeforeUnmount(() => {
+  window.clearTimeout(searchTimer)
 })
 </script>
 
@@ -152,11 +173,11 @@ onMounted(() => {
     <section class="stats" aria-label="知识库概览">
       <div class="stat">
         <span class="stat-label">知识库</span>
-        <strong class="stat-value">{{ knowledge.bases.length }}</strong>
+        <strong class="stat-value">{{ total }}</strong>
       </div>
       <div class="stat">
         <span class="stat-label">文档</span>
-        <strong class="stat-value">{{ knowledge.totalDocuments }}</strong>
+        <strong class="stat-value">{{ totalDocuments }}</strong>
       </div>
     </section>
 
@@ -165,14 +186,14 @@ onMounted(() => {
         <h2 class="section-title">全部知识库</h2>
         <p v-if="query" class="section-sub">“{{ query }}” 的搜索结果</p>
       </div>
-      <span class="section-count">{{ filteredBases.length }} 个</span>
+      <span class="section-count">{{ query ? `${total} 个匹配` : `${total} 个` }}</span>
     </section>
 
     <p v-if="loadError" class="notice">
       知识库列表暂时不可用（{{ loadError }}）。
     </p>
 
-    <section v-if="loading && !knowledge.bases.length" class="grid" aria-label="加载中">
+    <section v-if="loading && !bases.length" class="grid" aria-label="加载中">
       <div v-for="i in 6" :key="i" class="kb-card skeleton" aria-hidden="true">
         <span class="skeleton-icon" />
         <span class="skeleton-line wide" />
@@ -181,7 +202,7 @@ onMounted(() => {
       </div>
     </section>
 
-    <section v-else-if="!filteredBases.length" class="empty">
+    <section v-else-if="!bases.length" class="empty">
       <div class="empty-icon" aria-hidden="true">
         <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6">
           <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z" />
@@ -201,7 +222,7 @@ onMounted(() => {
 
     <section v-else class="grid" aria-label="知识库列表">
       <article
-        v-for="kb in filteredBases"
+        v-for="kb in bases"
         :key="kb.id"
         class="kb-card"
         role="button"
@@ -240,6 +261,14 @@ onMounted(() => {
         <span class="create-desc">给一个新主题留出空间</span>
       </button>
     </section>
+
+    <footer v-if="total > 0" class="list-pager">
+      <n-pagination
+        :page="page"
+        :page-count="pageCount"
+        @update:page="changePage"
+      />
+    </footer>
 
     <Teleport to="body">
       <div v-if="showCreate" class="modal-backdrop" @click.self="closeCreate">
@@ -461,6 +490,12 @@ onMounted(() => {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
   gap: 16px;
+}
+
+.list-pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 24px;
 }
 
 .kb-card {

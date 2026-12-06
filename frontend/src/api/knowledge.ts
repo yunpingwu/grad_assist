@@ -5,12 +5,23 @@
    - 后端按 auth.users.id 隔离，别人的 kb_id 统一 404
    ============================================================ */
 
-import type { IngestionTaskInfo, KnowledgeBaseInfo, KnowledgeDocumentInfo } from './types'
+import type {
+  IngestionTaskInfo,
+  KnowledgeBaseInfo,
+  KnowledgeBasePage,
+  KnowledgeDocumentPage,
+} from './types'
 import { http } from './http'
 
-/** 列出当前用户的知识库（带文档数/chunk 数） */
-export async function listKnowledgeBases(): Promise<KnowledgeBaseInfo[]> {
-  const { data } = await http.get<KnowledgeBaseInfo[]>('/knowledge-bases')
+/** 分页列出当前用户的知识库；q 同时匹配名称与描述（后端默认 8 条/页） */
+export async function listKnowledgeBases(
+  page = 1,
+  pageSize = 8,
+  q = '',
+): Promise<KnowledgeBasePage> {
+  const { data } = await http.get<KnowledgeBasePage>('/knowledge-bases', {
+    params: { page, page_size: pageSize, q },
+  })
   return data
 }
 
@@ -47,9 +58,20 @@ export async function uploadKnowledgeDocuments(id: string, files: File[]): Promi
   return data
 }
 
-/** 列出已成功入库的文档名与分块数 */
-export async function listKnowledgeDocuments(id: string): Promise<KnowledgeDocumentInfo[]> {
-  const { data } = await http.get<KnowledgeDocumentInfo[]>(`/knowledge-bases/${id}/documents`)
+/** 删除知识库内一份资料：后端先删 Milvus 向量，再删明细与资产；重复调用幂等 */
+export async function deleteKnowledgeDocument(id: string, docId: string): Promise<void> {
+  await http.delete(`/knowledge-bases/${id}/documents/${encodeURIComponent(docId)}`)
+}
+
+/** 分页列出已成功入库的文档名与分块数（后端默认 10 条/页并夹紧越界页码） */
+export async function listKnowledgeDocuments(
+  id: string,
+  page = 1,
+  pageSize = 10,
+): Promise<KnowledgeDocumentPage> {
+  const { data } = await http.get<KnowledgeDocumentPage>(`/knowledge-bases/${id}/documents`, {
+    params: { page, page_size: pageSize },
+  })
   return data
 }
 

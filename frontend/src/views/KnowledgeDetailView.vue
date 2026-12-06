@@ -1,8 +1,10 @@
 <script setup lang="ts">
 /**
  * 知识库详情：资料列表与摄入任务。
- * - 资料来自 knowledge.documents，展示已成功入库的文件名与分块数
- * - 上传后轮询任务状态；终态刷新 KB 计数与资料列表
+ * - 添加资料进入独立任务页（不遮罩背景）：多选/拖入文件先入队，可逐个删除，
+ *   点「开始任务」才真正上传；任务状态栏放在任务页内，关闭任务页不影响后台轮询
+ * - 资料列表只保留名称、分块数、创建时间三列，按后端分页（每页 10 条）
+ * - 任务完成/失败后刷新资料列表；成功时回到第一页看新入库文档
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -10,6 +12,7 @@ import { useDialog, useMessage } from 'naive-ui'
 import {
   cancelIngestionTask,
   clearKnowledgeBaseContent,
+  deleteKnowledgeDocument,
   getIngestionTask,
   listIngestionTasks,
   listKnowledgeDocuments,
@@ -26,6 +29,7 @@ import { useKnowledgeStore } from '../stores/knowledge'
 import { kbIconColor } from '../utils/colors'
 
 const FILE_ACCEPT = '.md,.markdown,.txt,.text,.pdf,.docx,.pptx,.html,.htm'
+const ACCEPTED_EXTENSIONS = new Set(FILE_ACCEPT.split(','))
 const STAGE_LABELS: Record<IngestionStage, string> = {
   queued: '排队中',
   parsing: '解析中',
@@ -64,8 +68,14 @@ const fileInput = ref<HTMLInputElement | null>(null)
 const task = ref<IngestionTaskInfo | null>(null)
 const documents = ref<KnowledgeDocumentInfo[]>([])
 const documentsLoading = ref(false)
-const uploadError = ref('')
-const uploading = ref(false)
+const docPage = ref(1)
+const docPageSize = 10
+const docTotal = ref(0)
+/** 「添加资料」任务页：先堆积文件，点「开始任务」才真正创建一个摄入任务 */
+const uploadTaskOpen = ref(false)
+const uploadQueue = ref<File[]>([])
+const startingTask = ref(false)
+const queueError = ref('')
 let pollTimer: number | undefined
 
 const taskActive = computed(
@@ -86,6 +96,15 @@ const stageLabel = computed(() =>
 const progressPercent = computed(() =>
   task.value ? (STAGE_PROGRESS[task.value.stage] ?? 5) : 0,
 )
+const statusClass = computed(() => task.value?.status ?? 'idle')
+const statusMeta = computed(() => {
+  const current = task.value
+  if (!current) return '暂无进行中的任务'
+  const failed = current.failed_count ? ` · ${current.failed_count} 份失败` : ''
+  return `${current.success_count}/${current.file_count} 份成功${failed}`
+})
+const totalQueueSize = computed(() => uploadQueue.value.reduce((sum, file) => sum + file.size, 0))
+const docPageCount = computed(() => Math.max(1, Math.ceil(docTotal.value / docPageSize)))
 
 function isTerminal(status: IngestionTaskStatus): boolean {
   return status === 'succeeded' || status === 'partial' || status === 'failed' || status === 'cancelled'
@@ -111,14 +130,18 @@ function startPolling(): void {
       if (kbId.value !== currentKb) return
       task.value = next
       if (isTerminal(next.status)) {
+        // 新入库文档按更新时间倒序落在第一页；失败/取消则留在当前页
+        if (next.status === 'succeeded' || next.status === 'partial') {
+          docPage.value = 1
+        }
         await Promise.all([
           knowledge.refresh().catch(() => undefined),
-          loadDocuments(currentKb),
+          loadDocuments(currentKb, docPage.value),
         ])
         return
       }
     } catch (err) {
-      uploadError.value = (err as Error).message
+      message.error((err as Error).message)
       return
     }
     pollTimer = window.setTimeout(() => void tick(), 1000)
@@ -127,22 +150,30 @@ function startPolling(): void {
   pollTimer = window.setTimeout(() => void tick(), 1000)
 }
 
-async function loadDocuments(id: string): Promise<void> {
+async function loadDocuments(id: string, page: number = docPage.value): Promise<void> {
   if (!id) return
   documentsLoading.value = true
   try {
-    const items = await listKnowledgeDocuments(id)
-    if (kbId.value === id) documents.value = items
+    const result = await listKnowledgeDocuments(id, page, docPageSize)
+    if (kbId.value !== id) return
+    documents.value = result.items
+    docTotal.value = result.total
+    // 后端会把越界页码夹回最后一页，以后端返回的 page 为准
+    docPage.value = result.page
   } catch (err) {
-    if (kbId.value === id) uploadError.value = (err as Error).message
+    if (kbId.value === id) message.error((err as Error).message)
   } finally {
     if (kbId.value === id) documentsLoading.value = false
   }
 }
 
+function changeDocPage(page: number): void {
+  if (page === docPage.value) return
+  void loadDocuments(kbId.value, page)
+}
+
 async function loadLatestTask(id: string): Promise<void> {
   stopPolling()
-  uploadError.value = ''
   try {
     const [latest] = await listIngestionTasks(id, 1)
     if (kbId.value !== id) return
@@ -153,25 +184,89 @@ async function loadLatestTask(id: string): Promise<void> {
   }
 }
 
+function back(): void {
+  if (uploadTaskOpen.value) {
+    closeUploadTask()
+    return
+  }
+  void router.push({ name: 'knowledge' })
+}
+
+function openUploadTask(): void {
+  // 任务进行中也允许打开：任务页里显示状态栏，关闭后仍可从「任务进行中」按钮回来
+  if (startingTask.value) return
+  uploadQueue.value = []
+  queueError.value = ''
+  uploadTaskOpen.value = true
+}
+
+function closeUploadTask(): void {
+  if (startingTask.value) return
+  uploadTaskOpen.value = false
+  uploadQueue.value = []
+  queueError.value = ''
+}
+
 function openFilePicker(): void {
-  if (uploading.value || taskActive.value) return
+  if (startingTask.value) return
   fileInput.value?.click()
 }
 
-async function handleFiles(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement
-  const files = Array.from(input.files ?? [])
-  input.value = ''
+function queueKey(file: File): string {
+  return `${file.name}|${file.size}|${file.lastModified}`
+}
+
+function formatSize(n: number): string {
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / 1024 / 1024).toFixed(1)} MB`
+}
+
+function addFiles(files: File[]): void {
   if (!files.length) return
-  uploadError.value = ''
-  uploading.value = true
+  const unsupported = files.filter((file) => {
+    const index = file.name.lastIndexOf('.')
+    const ext = index >= 0 ? file.name.slice(index).toLowerCase() : ''
+    return !ACCEPTED_EXTENSIONS.has(ext)
+  })
+  const accepted = files.filter((file) => !unsupported.includes(file))
+  const existing = new Set(uploadQueue.value.map(queueKey))
+  const fresh = accepted.filter((file) => !existing.has(queueKey(file)))
+  uploadQueue.value = [...uploadQueue.value, ...fresh]
+  queueError.value = unsupported.length
+    ? `已跳过不支持的文件：${unsupported.map((file) => file.name).join('、')}`
+    : ''
+}
+
+function handleFiles(event: Event): void {
+  const input = event.target as HTMLInputElement
+  addFiles(Array.from(input.files ?? []))
+  input.value = ''
+}
+
+function handleDrop(event: DragEvent): void {
+  event.preventDefault()
+  addFiles(Array.from(event.dataTransfer?.files ?? []))
+}
+
+function removeQueued(index: number): void {
+  uploadQueue.value = uploadQueue.value.filter((_, i) => i !== index)
+}
+
+async function startUploadTask(): Promise<void> {
+  if (!uploadQueue.value.length || startingTask.value || taskActive.value) return
+  startingTask.value = true
+  queueError.value = ''
   try {
-    task.value = await uploadKnowledgeDocuments(kbId.value, files)
+    task.value = await uploadKnowledgeDocuments(kbId.value, uploadQueue.value.slice())
+    // 任务页保持打开：状态栏就地显示进度，完成后再露出添加区
+    uploadQueue.value = []
     startPolling()
+    message.success('任务已开始')
   } catch (err) {
-    uploadError.value = (err as Error).message
+    queueError.value = (err as Error).message
   } finally {
-    uploading.value = false
+    startingTask.value = false
   }
 }
 
@@ -184,7 +279,7 @@ async function cancelTask(): Promise<void> {
     await knowledge.refresh().catch(() => undefined)
     message.success('任务已取消')
   } catch (err) {
-    uploadError.value = (err as Error).message
+    message.error((err as Error).message)
   }
 }
 
@@ -192,12 +287,11 @@ async function retryTask(): Promise<void> {
   const current = task.value
   if (!current) return
   try {
-    uploadError.value = ''
     task.value = await retryIngestionTask(kbId.value, current.task_id)
     startPolling()
     message.success('任务已重新排队')
   } catch (err) {
-    uploadError.value = (err as Error).message
+    message.error((err as Error).message)
   }
 }
 
@@ -206,8 +300,13 @@ watch(
   (id) => {
     if (!id) return
     documents.value = []
+    docTotal.value = 0
+    docPage.value = 1
+    uploadTaskOpen.value = false
+    uploadQueue.value = []
+    queueError.value = ''
     void loadLatestTask(id)
-    void loadDocuments(id)
+    void loadDocuments(id, 1)
   },
   { immediate: true },
 )
@@ -227,7 +326,34 @@ function initialOf(name: string): string {
 function fmtTime(iso: string): string {
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return ''
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function removeDocument(document: KnowledgeDocumentInfo): void {
+  if (taskActive.value) {
+    message.warning('摄入任务进行中，完成后再删除资料')
+    return
+  }
+  dialog.warning({
+    title: '删除资料',
+    content: `确定从知识库删除「${document.filename}」吗？该资料的全部分块、图片和表格会一并删除，此操作不可恢复。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        await deleteKnowledgeDocument(kbId.value, document.doc_id)
+        message.success('资料已删除')
+        // 删掉最后一页最后一条时后端会把页码夹回上一页，以响应中的 page 为准
+        await Promise.all([
+          loadDocuments(kbId.value, docPage.value),
+          knowledge.refresh().catch(() => undefined),
+        ])
+      } catch (err) {
+        message.error((err as Error).message)
+      }
+    },
+  })
 }
 
 function clearKb(): void {
@@ -244,6 +370,8 @@ function clearKb(): void {
         stopPolling()
         task.value = null
         documents.value = []
+        docTotal.value = 0
+        docPage.value = 1
         await knowledge.refresh()
         message.success('知识库内容已清空')
       } catch (err) {
@@ -276,15 +404,120 @@ function removeKb(): void {
 
 <template>
   <main class="detail-page">
-    <button class="back-link" type="button" @click="router.push({ name: 'knowledge' })">
+    <button class="back-link" type="button" @click="back">
       <span aria-hidden="true">←</span>
-      知识库
+      {{ uploadTaskOpen ? '返回知识库详情' : '知识库' }}
     </button>
 
     <section v-if="!kb" class="not-found">
       <h1>知识库不存在</h1>
       <p>它可能已被删除，或链接有误。</p>
       <button class="primary-btn" type="button" @click="router.push({ name: 'knowledge' })">返回知识库</button>
+    </section>
+
+    <section v-else-if="uploadTaskOpen" class="task-page" aria-label="添加资料任务">
+      <header class="task-page-head">
+        <div>
+          <span class="task-kicker">{{ kb.name }}</span>
+          <h2>添加资料</h2>
+          <p>选择多个文件加入列表，确认后统一创建摄入任务。</p>
+        </div>
+        <button
+          class="task-page-close"
+          type="button"
+          aria-label="关闭"
+          :disabled="startingTask"
+          @click="closeUploadTask"
+        >
+          ✕
+        </button>
+      </header>
+
+      <section class="status-bar" :class="statusClass" aria-live="polite">
+        <span class="status-dot" aria-hidden="true" />
+        <div class="status-copy">
+          <div class="status-line">
+            <strong class="status-title">{{ task ? statusLabel : '就绪' }}</strong>
+            <span v-if="task" class="status-stage">{{ stageLabel }}</span>
+            <span class="status-meta">{{ statusMeta }}</span>
+          </div>
+          <p v-if="task?.error" class="status-error">{{ task.error }}</p>
+        </div>
+        <div v-if="task" class="status-progress" aria-hidden="true">
+          <span :style="{ width: `${progressPercent}%` }" />
+        </div>
+        <div class="status-actions">
+          <button v-if="taskActive" class="ghost-btn small" type="button" @click="cancelTask">
+            取消任务
+          </button>
+          <button v-if="canRetry" class="ghost-btn small" type="button" @click="retryTask">
+            重试
+          </button>
+        </div>
+      </section>
+
+      <input
+        ref="fileInput"
+        class="hidden-file"
+        type="file"
+        multiple
+        :accept="FILE_ACCEPT"
+        @change="handleFiles"
+      />
+
+      <template v-if="!taskActive">
+        <button
+          class="task-drop"
+          type="button"
+          @click="openFilePicker"
+          @dragover.prevent
+          @drop.prevent="handleDrop"
+        >
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M12 16V4M7 9l5-5 5 5" />
+            <path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
+          </svg>
+          <strong>点击选择或拖入文件</strong>
+          <span>支持 Markdown / TXT / PDF / DOCX / PPTX / HTML，可多选</span>
+        </button>
+
+        <ul v-if="uploadQueue.length" class="queue-list">
+          <li v-for="(file, index) in uploadQueue" :key="queueKey(file)" class="queue-row">
+            <span class="queue-name" :title="file.name">{{ file.name }}</span>
+            <span class="queue-size">{{ formatSize(file.size) }}</span>
+            <button
+              class="queue-del"
+              type="button"
+              title="移除"
+              aria-label="移除"
+              :disabled="startingTask"
+              @click="removeQueued(index)"
+            >
+              ✕
+            </button>
+          </li>
+        </ul>
+        <p v-else class="queue-empty">还没有选择文件。</p>
+
+        <p v-if="queueError" class="queue-error">{{ queueError }}</p>
+
+        <footer class="task-page-foot">
+          <span class="queue-summary">{{ uploadQueue.length }} 个文件 · {{ formatSize(totalQueueSize) }}</span>
+          <button
+            class="primary-btn"
+            type="button"
+            :disabled="!uploadQueue.length || startingTask"
+            @click="startUploadTask"
+          >
+            {{ startingTask ? '创建中…' : '开始任务' }}
+          </button>
+        </footer>
+      </template>
+
+      <div v-else class="task-running">
+        <span class="task-running-dot" aria-hidden="true" />
+        <p>任务进行中，完成后可继续添加资料；关闭本页不影响后台处理。</p>
+      </div>
     </section>
 
     <template v-else>
@@ -310,13 +543,12 @@ function removeKb(): void {
           <button
             class="primary-btn"
             type="button"
-            :disabled="uploading || taskActive"
-            @click="openFilePicker"
+            @click="openUploadTask"
           >
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <path d="M12 5v14M5 12h14" />
             </svg>
-            {{ uploading ? '上传中…' : '添加资料' }}
+            {{ taskActive ? '任务进行中' : '添加资料' }}
           </button>
           <button
             v-if="kb.documentCount > 0 && !taskActive"
@@ -336,83 +568,51 @@ function removeKb(): void {
         </div>
       </header>
 
-      <section class="metrics" aria-label="知识库统计">
-        <div class="metric">
-          <span>文档</span>
-          <strong>{{ kb.documentCount }}</strong>
-        </div>
-        <div class="metric">
-          <span>状态</span>
-          <strong>{{ kb.status === 'active' ? '正常' : kb.status }}</strong>
-        </div>
-        <div class="metric">
-          <span>创建时间</span>
-          <strong class="metric-date">{{ fmtTime(kb.createdAt) }}</strong>
-        </div>
-      </section>
-
       <div class="detail-grid">
-        <!-- 资料列表 + 上传/任务进度 -->
+        <!-- 资料列表 -->
         <section class="panel document-panel">
           <header class="panel-head">
-            <div>
-              <h2>资料</h2>
-              <p>{{ documents.length ? '已入库文档' : '添加后会显示文件名与分块数' }}</p>
-            </div>
-            <span v-if="documents.length" class="panel-count">{{ documents.length }}</span>
-            <input
-              ref="fileInput"
-              class="hidden-file"
-              type="file"
-              multiple
-              :accept="FILE_ACCEPT"
-              @change="handleFiles"
-            />
+            <h2>资料</h2>
+            <span v-if="docTotal" class="panel-count">{{ docTotal }}</span>
           </header>
-
-          <p v-if="uploadError" class="notice">{{ uploadError }}</p>
-
-          <div v-if="task" class="task-card">
-            <div class="task-head">
-              <span class="task-status" :class="task.status">{{ statusLabel }}</span>
-              <span class="task-stage">{{ stageLabel }}</span>
-            </div>
-            <div class="task-progress">
-              <span :style="{ width: `${progressPercent}%` }" />
-            </div>
-            <p class="task-meta">
-              {{ task.success_count }}/{{ task.file_count }} 份成功
-              <template v-if="task.failed_count"> · {{ task.failed_count }} 份失败</template>
-            </p>
-            <p v-if="task.error" class="task-error">{{ task.error }}</p>
-            <div v-if="taskActive || canRetry" class="task-actions">
-              <button v-if="taskActive" class="ghost-btn small" type="button" @click="cancelTask">
-                取消任务
-              </button>
-              <button v-if="canRetry" class="ghost-btn small" type="button" @click="retryTask">
-                重试
-              </button>
-            </div>
-          </div>
 
           <div v-if="documentsLoading" class="documents-loading">正在加载资料…</div>
 
-          <ul v-else-if="documents.length" class="document-list">
-            <li v-for="document in documents" :key="document.doc_id" class="document-row">
-              <span class="document-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6">
-                  <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
-                  <path d="M14 3v6h6" />
-                </svg>
-              </span>
-              <div class="document-main">
+          <template v-else-if="documents.length">
+            <div class="document-table">
+              <div class="document-table-head">
+                <span>名称</span>
+                <span>分块数</span>
+                <span>创建时间</span>
+                <span>操作</span>
+              </div>
+              <div v-for="document in documents" :key="document.doc_id" class="document-row">
                 <span class="document-name" :title="document.filename">{{ document.filename }}</span>
-                <span class="document-meta">
-                  {{ document.chunk_count }} 个分块 · {{ fmtTime(document.updated_at) }}
+                <span class="document-chunks">{{ document.chunk_count }}</span>
+                <span class="document-created">{{ fmtTime(document.created_at) }}</span>
+                <span class="document-action">
+                  <button
+                    class="document-delete"
+                    type="button"
+                    :title="taskActive ? '摄入任务进行中，暂不能删除' : '删除资料'"
+                    :aria-label="`删除 ${document.filename}`"
+                    :disabled="taskActive"
+                    @click="removeDocument(document)"
+                  >
+                    删除
+                  </button>
                 </span>
               </div>
-            </li>
-          </ul>
+            </div>
+            <footer v-if="docTotal > 0" class="document-pager">
+              <n-pagination
+                :page="docPage"
+                :page-count="docPageCount"
+                size="small"
+                @update:page="changeDocPage"
+              />
+            </footer>
+          </template>
 
           <div v-else class="empty-documents">
             <div class="empty-visual" aria-hidden="true">
@@ -421,8 +621,8 @@ function removeKb(): void {
                 <path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
               </svg>
             </div>
-            <h3>{{ kb.documentCount ? `已入库 ${kb.documentCount} 份文档` : '还没有资料' }}</h3>
-            <p v-if="kb.documentCount">文档明细正在同步，稍后刷新页面再看。</p>
+            <h3>{{ docTotal ? `已入库 ${docTotal} 份文档` : '还没有资料' }}</h3>
+            <p v-if="docTotal">文档明细正在同步，稍后刷新页面再看。</p>
             <p v-else>支持 Markdown / TXT / PDF / DOCX / PPTX / HTML。上传后会经历解析、切分与向量索引。</p>
           </div>
         </section>
@@ -582,41 +782,101 @@ function removeKb(): void {
   font-size: 12.5px;
 }
 
-.metrics {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin: 28px 0 24px;
+.status-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 18px 22px;
+  padding: 12px 16px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: var(--surface);
-  overflow: hidden;
+  background: var(--paper);
 }
 
-.metric {
-  padding: 14px 18px;
-  border-right: 1px solid var(--line);
+.status-dot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
+  border-radius: 50%;
+  background: var(--ink-3);
 }
 
-.metric:last-child {
-  border-right: none;
+.status-bar.queued .status-dot,
+.status-bar.running .status-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
-.metric span {
-  display: block;
-  margin-bottom: 4px;
+.status-bar.succeeded .status-dot {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px var(--ok-soft);
+}
+
+.status-bar.partial .status-dot {
+  background: #8a5b13;
+  box-shadow: 0 0 0 3px rgba(138, 91, 19, 0.14);
+}
+
+.status-bar.failed .status-dot,
+.status-bar.cancelled .status-dot {
+  background: var(--bad);
+  box-shadow: 0 0 0 3px var(--bad-soft);
+}
+
+.status-copy {
+  min-width: 0;
+}
+
+.status-line {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+.status-title {
+  font-family: var(--font-display);
+  font-size: 15px;
+  letter-spacing: -0.01em;
+}
+
+.status-stage,
+.status-meta {
   color: var(--ink-3);
   font-size: 12.5px;
 }
 
-.metric strong {
-  font-family: var(--font-display);
-  font-size: 20px;
-  letter-spacing: -0.02em;
+.status-error {
+  max-height: 54px;
+  margin-top: 4px;
+  overflow-y: auto;
+  color: var(--bad);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
 }
 
-.metric-date {
-  font-size: 14px !important;
-  font-weight: 600;
+.status-progress {
+  flex: 1;
+  min-width: 90px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.status-progress span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.3s var(--ease-out);
+}
+
+.status-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .detail-grid {
@@ -635,7 +895,7 @@ function removeKb(): void {
 
 .panel-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 17px 18px 14px;
@@ -645,12 +905,6 @@ function removeKb(): void {
 .panel-head h2 {
   font-size: 14px;
   font-weight: 700;
-}
-
-.panel-head p {
-  margin-top: 3px;
-  color: var(--ink-3);
-  font-size: 12px;
 }
 
 .panel-count {
@@ -666,149 +920,284 @@ function removeKb(): void {
   text-align: center;
 }
 
-.document-list {
-  list-style: none;
+.document-table-head,
+.document-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 90px 130px 64px;
+  gap: 16px;
+  align-items: center;
+  padding: 12px 18px;
+  text-align: center;
+}
+
+.document-table-head {
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-3);
+  font-size: 12px;
 }
 
 .document-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 14px 18px;
   border-bottom: 1px solid var(--line);
+  font-size: 13.5px;
 }
 
 .document-row:last-child {
   border-bottom: none;
 }
 
-.document-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  flex: 0 0 34px;
-  border-radius: 9px;
-  background: var(--paper);
-  color: var(--ink-3);
-}
-
-.document-main {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 4px;
-}
-
 .document-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ink);
-  font-size: 14px;
   font-weight: 600;
 }
 
-.document-meta {
+.document-delete {
+  padding: 2px 6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: color 0.15s var(--ease-out), background 0.15s var(--ease-out);
+}
+
+.document-delete:hover:not(:disabled) {
+  color: var(--bad);
+  background: var(--bad-soft);
+}
+
+.document-delete:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.document-chunks {
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+.document-created {
   color: var(--ink-3);
-  font-size: 12px;
+}
+
+.document-pager {
+  display: flex;
+  justify-content: flex-end;
+  padding: 12px 18px 14px;
+  border-top: 1px solid var(--line);
 }
 
 .hidden-file {
   display: none;
 }
 
-.notice {
-  margin: 10px;
-  padding: 10px 14px;
-  border: 1px solid #f0d7ad;
-  border-radius: 9px;
-  background: #fffaf0;
-  color: #8a5b13;
-  font-size: 13px;
-}
-
-.task-card {
-  margin: 12px;
-  padding: 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
-}
-
-.task-head {
+/* 任务页是详情区内的整页视图，不用遮罩、不加投影，背景保持原样 */
+.task-page {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  width: min(760px, 100%);
+  margin: 0 auto;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  animation: page-in 0.3s var(--ease-out) both;
+}
+
+.task-page-head {
+  display: flex;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 16px;
+  padding: 20px 22px 16px;
+  border-bottom: 1px solid var(--line);
 }
 
-.task-status {
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 11.5px;
-  font-weight: 600;
-}
-
-.task-status.succeeded {
-  background: var(--ok-soft);
-  color: var(--ok);
-}
-
-.task-status.partial {
-  background: rgba(138, 91, 19, 0.12);
-  color: #8a5b13;
-}
-
-.task-status.failed,
-.task-status.cancelled {
-  background: rgba(180, 35, 24, 0.1);
-  color: #b42318;
-}
-
-.task-stage {
+.task-kicker {
+  display: inline-block;
+  margin-bottom: 4px;
   color: var(--ink-3);
   font-size: 12px;
 }
 
-.task-progress {
-  height: 6px;
-  margin: 11px 0 9px;
-  border-radius: 999px;
-  background: var(--line);
-  overflow: hidden;
+.task-page-head h2 {
+  font-family: var(--font-display);
+  font-size: 20px;
 }
 
-.task-progress span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--accent);
-  transition: width 0.3s var(--ease-out);
+.task-page-head p {
+  margin-top: 5px;
+  color: var(--ink-3);
+  font-size: 12.5px;
+  line-height: 1.6;
 }
 
-.task-meta {
+.task-page-close {
+  flex: 0 0 auto;
+  padding: 3px 7px;
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.task-page-close:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.task-page-close:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.task-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  margin: 16px 22px;
+  padding: 26px 16px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  background: var(--paper);
   color: var(--ink-2);
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.2s var(--ease-out), background 0.2s var(--ease-out), color 0.2s var(--ease-out);
+}
+
+.task-drop:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.task-drop strong {
+  font-size: 14px;
+}
+
+.task-drop span {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.queue-list {
+  min-height: 0;
+  margin: 0 22px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.queue-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.queue-row:last-child {
+  border-bottom: none;
+}
+
+.queue-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-size: 13.5px;
+}
+
+.queue-size {
+  flex: 0 0 auto;
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.queue-del {
+  flex: 0 0 auto;
+  padding: 3px 6px;
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.queue-del:hover:not(:disabled) {
+  color: var(--bad);
+}
+
+.queue-del:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.queue-empty {
+  margin: 0 22px;
+  color: var(--ink-3);
   font-size: 13px;
 }
 
-.task-error {
-  max-height: 120px;
-  margin-top: 8px;
-  overflow-y: auto;
-  color: #b42318;
-  font-size: 12px;
+.queue-error {
+  margin: 10px 22px 0;
+  color: var(--bad);
+  font-size: 12.5px;
   line-height: 1.6;
-  white-space: pre-wrap;
 }
 
-.task-actions {
+.task-running {
   display: flex;
-  gap: 8px;
-  margin-top: 10px;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 160px;
+  padding: 28px 22px;
+  color: var(--ink-2);
+  font-size: 13.5px;
+}
+
+.task-running-dot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  animation: task-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes task-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.task-page-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: auto;
+  padding: 16px 22px;
+  border-top: 1px solid var(--line);
+}
+
+.queue-summary {
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: 12px;
 }
 
 .empty-documents {
@@ -880,16 +1269,13 @@ function removeKb(): void {
     grid-template-columns: 1fr;
   }
 
-  .metrics {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .status-bar {
+    flex-wrap: wrap;
   }
 
-  .metric:nth-child(2) {
-    border-right: none;
-  }
-
-  .metric:nth-child(-n + 2) {
-    border-bottom: 1px solid var(--line);
+  .status-progress {
+    order: 3;
+    flex-basis: 100%;
   }
 }
 
@@ -904,6 +1290,32 @@ function removeKb(): void {
 
   .kb-actions .primary-btn {
     flex: 1;
+  }
+
+  .document-table-head,
+  .document-row {
+    grid-template-columns: minmax(0, 1fr) 58px 88px 48px;
+    gap: 10px;
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .status-bar {
+    margin: 14px;
+  }
+
+  .task-page-head,
+  .task-page-foot {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .task-drop,
+  .queue-list,
+  .queue-empty,
+  .queue-error {
+    margin-left: 14px;
+    margin-right: 14px;
   }
 }
 </style>

@@ -20,7 +20,7 @@ from typing import Any
 import httpx
 
 from app.engine.core import logger
-from eval.retrieval.http_auth import login_session
+from tools.http_auth import login_session
 
 ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT_DIR = Path(__file__).resolve().parent
@@ -109,9 +109,10 @@ async def _resolve_kb(client: httpx.AsyncClient, base: str, match: str) -> dict[
     匹配不到抛 ``LookupError``（由调用方决定跳过还是退出）：一轮探针跑二十来分钟，
     一段会话的知识库名写错不该把其余几段的报告也带走；子串撞上多个时取第一个并告警。
     """
-    resp = await client.get(f"{base}/knowledge-bases")
+    # 列表已分页，探针要全量按名字匹配；用户配额远小于 100
+    resp = await client.get(f"{base}/knowledge-bases", params={"page": 1, "page_size": 100})
     resp.raise_for_status()
-    items = resp.json() or []
+    items = (resp.json() or {}).get("items") or []
     hits = [item for item in items if match in (item.get("name") or "")]
     if not hits:
         names = "\n".join(f"  - {item.get('name')}" for item in items)

@@ -123,7 +123,7 @@ async def evaluate_dataset(key: str, config: str, *, provider: str, limit: int |
 
     # 上下文按落盘的 id 从 Milvus 取回（只存 id 不存正文，见 rag.fetch_contexts）
     all_ids = sorted({cid for _, s in pairs for cid in s["retrieved_chunk_ids"]})
-    contexts = rag.fetch_contexts(dataset["textbook"], all_ids) if all_ids else {}
+    contexts = rag.fetch_contexts(dataset["collection"], all_ids) if all_ids else {}
 
     sem = asyncio.Semaphore(concurrency)
 

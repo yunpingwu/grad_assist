@@ -82,7 +82,7 @@ eval/rag/datasets/
 - 两者**生命周期不同**——改题只动 `os.json`，教材重灌只动 `gold_contexts/os.json`，git diff 各归各的；
 - 题集里塞 gold 正文就是重蹈 `gold_evidence` 的覆辙（同一条正文两个来源）。
 
-`source_snapshot_sha256` 保留为**出处戳**（记录 gold 是对着哪一版语料快照校验的），运行时不再是硬门禁——因为 8.7MB 的全量 chunk 转储属派生产物（可由 `python -m eval.retrieval.dump_chunks` 从 Milvus 再生），不入库。
+`source_snapshot_sha256` 保留为**出处戳**（记录 gold 是对着哪一版语料快照校验的），运行时不再是硬门禁——因为 8.7MB 的全量 chunk 转储属派生产物（可直接按题集的 `collection` 从 Milvus 重新查询），不入库。
 
 ### 3.4 gold 正文怎么自证没被改过
 
@@ -203,10 +203,7 @@ chunk id 的末段是 `sha1(归一化正文)[:12]`（`app/engine/ingestion/chunk
 | `gold_contexts` 与题集引用的 gold 集合完全吻合 | ✔ |
 | C语言、数据结构两本补上 `source_snapshot_sha256` 并与快照文件核对 | ✔ |
 
-**尚未做**：`eval/retrieval/dataset.py` 仍读旧路径旧格式。现有脚本（`run_agent_eval` / `run_multi_user_eval` / `run_ablation`）因此都还在读 `data/eval/` 下的旧文件，**没有受影响**。等 `eval/rag/` 的加载器写出来后再统一切换；兼容性已核对，被删字段的依赖只有两处且都不受影响：
-
-- `run_agent_eval.py:225` 用 `question.get("answer_points", [])`（字段保留）；
-- `run_multi_user_eval.py:109` 的 `topic` 取的是**多轮会话**的 topic（`data/eval_multi_turn/qa_set.json`，另一份数据），不是题目级 topic。
+**已切换**（2026-12-05）：旧的 `eval/retrieval/` 加载器与 `run_agent_eval` / `run_multi_user_eval` / `run_ablation` 已全部删除；现行加载器是 `eval/rag/rag.py`，题集里的 `collection` 直接决定检索目标，不再按教材名查注册表。
 
 `scripts/build_*.py` 与 `scripts/rebuild_eval_sets.py` 是产生旧格式的一次性工具（不入库），不需要同步改；`unify_eval_sets.py` 是它们之后的新入口。
 

@@ -109,6 +109,7 @@ docker compose --env-file /home/ypw/docker/grad_assist/.env \
 | GET | `/assistant/files` `/assistant/file` | 会话产物文件列表与内容读取（路径沙箱校验） |
 | GET/POST/PATCH/DELETE | `/knowledge-bases...` | 知识库 CRUD 与已入库文档列表 |
 | POST | `/knowledge-bases/{kb_id}/documents` | 上传文档并创建摄入任务（202 + task_id） |
+| DELETE | `/knowledge-bases/{kb_id}/documents/{doc_id}` | 删除单份资料（Milvus 向量、PG 明细与 MinIO 资产） |
 | GET/POST | `/knowledge-bases/{kb_id}/tasks...` | 摄入任务状态、取消、重试与清空 |
 | GET | `/kb-images/...` `/kb-tables/...` | 受属主保护的图片与表格资产 |
 
@@ -117,15 +118,19 @@ docker compose --env-file /home/ypw/docker/grad_assist/.env \
 ```bash
 cd backend
 
-# 检索离线消融：300 题（6 本教材 × 50），各配置 Recall/Hit/NDCG/MRR 对比 + 显著性检验
-uv run python -m eval.retrieval.run_ablation
+# 生成样本（检索 → 单轮生成），两个配置二选一
+uv run python -m eval.rag.rag hyb_50
+uv run python -m eval.rag.rag rerank
 
-# 问题重写消融（历史链路复现）：原问句 vs 当年重写问句单路替换 + 双路 RRF 融合
-# 前置重写已下线，此脚本只读旧 metrics.log 复现结论，新日志样本数为 0
-uv run python -m eval.retrieval.run_rewrite_ablation
+# ragas 四指标评测
+uv run python -m eval.rag.evals hyb_50
+uv run python -m eval.rag.evals rerank
 ```
 
-> 评测依赖 `backend/data/` 下的题目集与已入库知识库。教材 PDF 与评测集全量数据因版权和体积未上传；如需复现，先用 `/knowledge-bases/{id}/documents` 上传资料，参照 [backend/eval/retrieval/dataset.py](backend/eval/retrieval/dataset.py) 的格式构造题目。
+> 评测依赖 `eval/rag/datasets/` 下的题集与题集里 `collection` 指向的已入库知识库。教材 PDF
+> 与评测集全量数据因版权和体积未上传；如需复现，先用 `/knowledge-bases/{id}/documents`
+> 上传资料，参照 [eval/rag/datasets/README.md](backend/eval/rag/datasets/README.md) 的格式
+> 构造题目。旧的自研消融 `eval/retrieval/` 已删除，评测口径以 `eval/rag/README.md` 为准。
 
 ## 目录结构
 
@@ -135,15 +140,13 @@ backend/
 │   ├── main.py       # 进程唯一入口与 FastAPI 装配（cd backend && uv run python -m app.main）
 │   ├── web/          # Web 分层 + 按域分包：auth / assistant / ingest（api、services、repo、models、exceptions、schemas）
 │   └── engine/       # 业务运行时
-│       ├── assistant/        # 问答助手：图、状态、中间件、工具与提示词
-│       ├── retrieval/    # 检索能力：向量召回、HyDE、RRF、精排、Milvus 教材存储
+│       ├── assistant/    # 问答助手：图、中间件、工具、提示词与知识库检索（search/）
 │       ├── ingestion/    # 教材摄入流水线：解析、富化、切分入库
-│       ├── prompts/      # 摄入/检索共用提示词（图片/代码解说、HyDE）
 │       ├── infra/        # Milvus / PostgreSQL / MinIO / LLM 适配
 │       ├── ml/           # BGE-M3 / Reranker 模型加载与动态攒批
 │       ├── core/         # 横切基础件：日志、提示词加载、安全边界、消息标记
 │       └── trace/        # 请求级观测
-├── eval/             # 离线评测：数据集、指标、消融实验
+├── eval/             # 离线评测：ragas 四指标（eval/rag）
 ├── tools/            # 开发期探针（chat_probe 等，不参与服务进程）
 ├── tests/            # pytest 单测（engine/ 镜像运行时包，web/ 镜像 Web 层）
 ├── data/             # 评测集与结果（不入库）

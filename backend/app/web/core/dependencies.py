@@ -63,8 +63,8 @@ def get_current_user_id(user: Annotated[User, Depends(get_current_user)]) -> int
 def get_knowledge_service(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> KnowledgeService:
-    """知识库用例依赖；测试里替换本依赖即可注入内存仓储。"""
-    return KnowledgeService(KnowledgeRepository(session))
+    """知识库用例依赖；删除资料需要查活跃摄入任务，与任务仓储共用请求会话。"""
+    return KnowledgeService(KnowledgeRepository(session), IngestionTaskRepository(session))
 
 
 def get_ingest_service(

@@ -2,7 +2,7 @@
 
 import asyncio
 
-from app.engine.retrieval.fusion import rrf_merge
+from app.engine.assistant.search.fusion import rrf_merge
 
 
 def _hit(doc_id: str, distance: float, text: str) -> dict:

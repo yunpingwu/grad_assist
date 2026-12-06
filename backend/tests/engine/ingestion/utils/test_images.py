@@ -11,6 +11,10 @@ def test_build_kb_image_key() -> None:
     assert images.build_kb_image_key("kb_a", "doc1", "abc.jpg") == "kb/kb_a/doc1/images/abc.jpg"
 
 
+def test_build_kb_image_url() -> None:
+    assert images.build_kb_image_url("kb_a", "doc1", "abc.jpg") == "/kb-images/kb_a/doc1/abc.jpg"
+
+
 def test_upload_kb_image_names_by_content_hash(tmp_path, monkeypatch) -> None:
     image = tmp_path / "source.jpg"
     image.write_bytes(b"jpeg-bytes")
@@ -31,6 +35,7 @@ def test_upload_kb_image_names_by_content_hash(tmp_path, monkeypatch) -> None:
     assert metadata["filename"].endswith(".jpg")
     assert len(metadata["filename"].removesuffix(".jpg")) == 16
     assert metadata["object_key"] == images.build_kb_image_key("kb_a", "doc1", metadata["filename"])
+    assert metadata["url"] == images.build_kb_image_url("kb_a", "doc1", metadata["filename"])
     assert metadata["mime"] == "image/jpeg"
     assert calls[0]["object_name"] == metadata["object_key"]
     assert calls[0]["content_type"] == "image/jpeg"

@@ -1,14 +1,14 @@
 """分层约束：用 AST 扫 import，钉住 Web / 助手运行时内部的依赖方向。
 
-``app/engine`` 是问答助手（``assistant/``）与共享底座/能力层（config/core/infra/
-ingestion/ml/prompts/retrieval/trace）的父包。判定规则：
+``app/engine`` 是问答助手（``assistant/``）与共享底座（config/core/infra/
+ingestion/ml/trace）的父包。判定规则：
 
 - ``app.engine.<layer>`` 且第三段属于已知子包 → 该子包层；
 - 其余 ``app.engine.*``（包根模块）→ pipeline。
 
 ``app/web`` 是组合根，可以依赖所有层；但 ``web/api`` 只能经 ``web/services``，
-不得直接 import 任何 ``app.engine``。``eval/`` 只允许依赖能力层与 infra，不得
-依赖问答助手的图与工具。
+不得直接 import 任何 ``app.engine``。``eval/`` 只允许依赖共享底座与
+``assistant.search``（线上检索实现），不得依赖助手的图与工具。
 """
 
 from __future__ import annotations
@@ -29,21 +29,21 @@ ENGINE_LAYERS = {
     "infra",
     "ingestion",
     "ml",
-    "prompts",
-    "retrieval",
     "trace",
 }
 
-# app/engine 内：各层不得 import 的层；config/core/trace/prompts 是横切层，不限制。
-# assistant 是问答运行时（依赖能力层），能力层不得反向 import 它。
+# app/engine 内：各层不得 import 的层；config/core/trace 是横切层，不限制。
+# assistant 是问答运行时（依赖共享底座），底座不得反向 import 它。
 FORBIDDEN = {
     "pipeline": {"ingestion", "web"},
     "assistant": {"ingestion", "web"},
-    "retrieval": {"assistant", "ingestion", "web"},
     "ingestion": {"assistant", "web"},
-    "infra": {"assistant", "retrieval", "ingestion", "web"},
-    "ml": {"assistant", "retrieval", "ingestion", "web"},
+    "infra": {"assistant", "ingestion", "web"},
+    "ml": {"assistant", "ingestion", "web"},
 }
+
+# eval/rag 复用线上检索实现，只放行 assistant.search 子包；助手图与工具仍不得被 eval 依赖
+EVAL_ALLOWED_ASSISTANT_PREFIX = "app.engine.assistant.search"
 
 # web 内部分层：api → services → repo → models；下层不得反向 import 上层
 WEB_SUBLAYER_FORBIDDEN = {
@@ -134,7 +134,16 @@ def test_eval_does_not_import_runtime_pipelines() -> None:
         if "__pycache__" in path.parts:
             continue
         for module in _imported_modules(path):
-            if module.startswith("app.web") or _engine_layer(module) in {"pipeline", "assistant", "ingestion"}:
+            if module.startswith("app.web"):
+                violations.append(f"{path.relative_to(BACKEND_ROOT)}: eval -> {module}")
+                continue
+            layer = _engine_layer(module)
+            if layer in {"pipeline", "ingestion"}:
+                violations.append(f"{path.relative_to(BACKEND_ROOT)}: eval -> {module}")
+            elif layer == "assistant" and not (
+                module == EVAL_ALLOWED_ASSISTANT_PREFIX
+                or module.startswith(EVAL_ALLOWED_ASSISTANT_PREFIX + ".")
+            ):
                 violations.append(f"{path.relative_to(BACKEND_ROOT)}: eval -> {module}")
 
     assert not violations, "eval 反向依赖运行时编排：\n" + "\n".join(violations)

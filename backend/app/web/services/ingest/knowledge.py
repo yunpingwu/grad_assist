@@ -2,6 +2,8 @@
 
 ``knowledge.documents`` 只登记成功入库的文档名/分块数，向量与正文仍以 Milvus
 为准；删除 KB 时先改 PG（事实源），再尽力 drop collection，清理失败只告警。
+删除单份资料以 Milvus 的 ``doc_id`` 为键：先删向量，再删 PG 明细并重算计数，
+最后尽力清理 MinIO 资产；Milvus 删除失败时保留 PG 行，用户可重试。
 """
 
 from __future__ import annotations
@@ -18,7 +20,9 @@ from app.engine.core.knowledge import knowledge_collection_name_for_kb
 from app.engine.infra import milvus_client, minio_client
 from app.engine.ingestion.utils import asset_cleanup, images, table_assets
 from app.web.exceptions.ingest import (
+    DocumentDeleteFailed,
     InvalidKnowledgeBaseName,
+    KnowledgeBaseBusy,
     KnowledgeBaseNameTaken,
     KnowledgeBaseNotFound,
     KnowledgeBaseQuotaExceeded,
@@ -28,19 +32,51 @@ from app.web.exceptions.ingest import (
     KnowledgeTableUnavailable,
 )
 from app.web.models import KnowledgeBase, KnowledgeDocument
-from app.web.repo.ingest import KnowledgeRepository
+from app.web.repo.ingest import IngestionTaskRepository, KnowledgeRepository
 from app.web.services.ingest.uploads import remove_kb_files
 
 
 class KnowledgeService:
     """知识库用例；一个请求一个实例，由 FastAPI 依赖按请求创建。"""
 
-    def __init__(self, repository: KnowledgeRepository) -> None:
+    def __init__(
+        self,
+        repository: KnowledgeRepository,
+        tasks: IngestionTaskRepository,
+    ) -> None:
         self._repository = repository
+        self._tasks = tasks
 
-    async def list_bases(self, owner_id: int) -> list[dict[str, Any]]:
-        bases = await self._repository.list_bases(owner_id)
-        return [_base_dict(base) for base in bases]
+    async def list_bases(
+        self,
+        owner_id: int,
+        page: int = 1,
+        page_size: int = 8,
+        query: str = "",
+    ) -> dict[str, Any]:
+        """知识库列表：按更新时间倒序分页，``query`` 同时匹配名称与描述。
+
+        ``total_documents`` 是不受搜索影响的全量文档合计，供页面顶部概览使用。
+        """
+        query = query.strip()
+        total = await self._repository.count_bases(owner_id, query=query or None)
+        # 删除/搜索后当前页可能越界，夹回最后一页；空结果固定第 1 页
+        page_count = max(1, (total + page_size - 1) // page_size)
+        page = min(page, page_count)
+        offset = (page - 1) * page_size
+        bases = await self._repository.list_bases(
+            owner_id,
+            offset=offset,
+            limit=page_size,
+            query=query or None,
+        )
+        return {
+            "items": [_base_dict(base) for base in bases],
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "total_documents": await self._repository.sum_documents(owner_id),
+        }
 
     async def get_base(self, owner_id: int, kb_id: str) -> dict[str, Any]:
         return _base_dict(await self._owned(owner_id, kb_id))
@@ -55,10 +91,55 @@ class KnowledgeService:
             "document_count": base.document_count,
         }
 
-    async def list_documents(self, owner_id: int, kb_id: str) -> list[dict[str, Any]]:
-        """详情页资料列表；只返回已成功入库的文档。"""
+    async def list_documents(
+        self,
+        owner_id: int,
+        kb_id: str,
+        page: int = 1,
+        page_size: int = 10,
+    ) -> dict[str, Any]:
+        """详情页资料列表：只返回已成功入库的文档，按最近更新时间倒序分页。"""
         await self._owned(owner_id, kb_id)
-        return [_document_dict(document) for document in await self._repository.list_documents(kb_id)]
+        total = await self._repository.count_documents(kb_id)
+        # 任务完成/删除后当前页可能越界，夹回最后一页（空库固定第 1 页），避免前端停在空列表
+        page_count = max(1, (total + page_size - 1) // page_size)
+        page = min(page, page_count)
+        offset = (page - 1) * page_size
+        documents = await self._repository.list_documents(kb_id, offset=offset, limit=page_size)
+        return {
+            "items": [_document_dict(document) for document in documents],
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+        }
+
+    async def delete_document(self, owner_id: int, kb_id: str, doc_id: str) -> None:
+        """删除一份资料：Milvus 中的 chunk 按 ``doc_id`` 过滤，PG 与资产随后清理。
+
+        不要求 PG 明细行存在：DELETE 保持幂等，同时能清掉 Milvus 里残留的孤儿向量。
+        删除期间若有摄入任务，向量会被任务重灌，因此直接拒绝。
+        """
+        base = await self._owned(owner_id, kb_id)
+        if await self._tasks.find_active_task(kb_id) is not None:
+            raise KnowledgeBaseBusy()
+        try:
+            await asyncio.to_thread(
+                milvus_client.delete_by_field, base.collection_name, "doc_id", doc_id
+            )
+        except Exception as exc:
+            logger.exception(f"删除资料向量失败: {kb_id}/{doc_id}: {exc}")
+            raise DocumentDeleteFailed() from exc
+
+        await self._repository.delete_document(kb_id, doc_id)
+        # 计数按 PG 行数重算：Milvus 查询在删除后可能短暂读到旧快照
+        remaining = await self._repository.count_documents(kb_id)
+        await self._repository.set_document_count(kb_id, remaining)
+        await self._repository.commit()
+
+        try:
+            await asyncio.to_thread(asset_cleanup.delete_doc_assets, kb_id, doc_id)
+        except Exception as exc:
+            logger.warning(f"资料资产清理失败（元数据已删除）: {kb_id}/{doc_id}: {exc}")
 
     async def open_image(self, owner_id: int, kb_id: str, doc_id: str, filename: str) -> Any:
         """按属主校验后打开 MinIO 图片对象；对象不存在统一当 404。"""

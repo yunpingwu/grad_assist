@@ -35,10 +35,32 @@ def test_search_textbook_fast_path(monkeypatch) -> None:
         collection_name="tb_c", kb_name="C语言程序设计", requirement="指针有什么用途?"
     ))
     assert "[片段1｜c1｜第3章 > 3.1]" in fast and "[片段2" in fast, fast
-    assert "【图: 指针示意图】(https://x/y.png)" in fast, "url 未回绑到正文图标记"
+    assert "![指针示意图](https://x/y.png)" in fast, "url 未回绑成可引用的 Markdown 图片"
     assert "int main()" in fast, "代码块未拼回所属小节正文"
     assert "[代码｜c4_code｜第4章 > 4.1]" in fast and "print(1)" in fast, "无对应正文的代码块未独立展示"
     assert "配图:" not in fast and "【图片候选】" not in fast, "不应再有独立图片行"
+
+
+def test_collect_hit_images_falls_back_to_object_key() -> None:
+    """旧数据 metadata 只有 object_key：仍要能反推出 /kb-images 路径，避免图片断链。"""
+    hit = {
+        "entity": {
+            "metadata_json": json.dumps(
+                {
+                    "images": [
+                        {
+                            "object_key": "kb/kb_c/doc1/images/abc.jpg",
+                            "description": "指针示意图",
+                        }
+                    ]
+                }
+            )
+        }
+    }
+
+    assert search._collect_hit_images(hit) == {
+        "指针示意图": "/kb-images/kb_c/doc1/abc.jpg"
+    }
 
 
 def test_search_textbook_content_is_bounded_and_artifact_stays_clean(monkeypatch) -> None:

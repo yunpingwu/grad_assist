@@ -1,7 +1,8 @@
 """被测系统接缝：检索 + 生成，四个指标的输入都从这里出。
 
 配置：``hyb_50``（快速路径）与 ``rerank``（深度，对齐 search_textbook）；
-题集在 ``datasets/``，答案与上下文按配置落在 ``samples/<config>/``。
+题集在 ``datasets/``，检索目标取题集里的 ``collection``（不再按教材名查注册表），
+答案与上下文按配置落在 ``samples/<config>/``。
 """
 
 from __future__ import annotations
@@ -15,6 +16,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from app.engine.assistant.search.dense import search_by_vectors_in_collection
+from app.engine.assistant.search.fusion import rrf_merge
+from app.engine.assistant.search.hyde import hyde_doc_generate
+from app.engine.assistant.search.rerank import arerank_chunks_weighted
+from app.engine.assistant.search.store import hybrid_search
 from app.engine.config import llm_config, rerank_config
 from app.engine.core import logger
 from app.engine.core.load_prompt import load_prompt
@@ -22,11 +28,6 @@ from app.engine.core.safety import wrap_untrusted
 from app.engine.infra import llm as llm_facade
 from app.engine.infra import milvus_client
 from app.engine.ml.embedding import agenerate_embeddings
-from app.engine.retrieval.dense import search_by_vectors
-from app.engine.retrieval.fusion import rrf_merge
-from app.engine.retrieval.hyde import hyde_doc_generate
-from app.engine.retrieval.rerank import arerank_chunks_weighted
-from app.engine.retrieval.store import get_collection_by_name, hybrid_search
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 DATASETS_DIR = PACKAGE_DIR / "datasets"
@@ -68,13 +69,12 @@ def _hits(raw: list[dict]) -> list[Hit]:
     return out
 
 
-async def retrieve(question: str, textbook: str, config: str = "hyb_50") -> list[Hit]:
-    """按配置（``hyb_50`` / ``rerank``）跑一次检索，返回 top-k 命中。"""
+async def retrieve(question: str, collection: str, config: str = "hyb_50") -> list[Hit]:
+    """按配置（``hyb_50`` / ``rerank``）在指定 collection 跑一次检索，返回 top-k 命中。"""
     if config not in CONFIGS:
         raise ValueError(f"未知配置: {config!r}（可用：{' / '.join(CONFIGS)}）")
-    collection = get_collection_by_name(textbook)
     if not collection:
-        raise ValueError(f"教材未在 Milvus 注册: {textbook}")
+        raise ValueError("数据集缺少 collection")
 
     if config == "hyb_50":
         embeddings = await agenerate_embeddings([question])
@@ -84,25 +84,34 @@ async def retrieve(question: str, textbook: str, config: str = "hyb_50") -> list
             collection,
             limit=TOP_K,
             weights=HYB50_WEIGHTS,
+            output_fields=_OUTPUT_FIELDS,
         )
     else:
-        raw = await _retrieve_deep(question, textbook)
+        raw = await _retrieve_deep(question, collection)
     if not raw:
         raise ValueError(f"检索无结果: {question[:40]}")
     return _hits(raw)
 
 
-async def _retrieve_deep(question: str, textbook: str) -> list[dict]:
+async def _retrieve_deep(question: str, collection: str) -> list[dict]:
     """深度路径；精排失败直接抛出，不静默降级（评测要的是真实配置的分数）。"""
     hyde_doc = await hyde_doc_generate(question)
     # 一次批量算 query 与 hyde 的向量，省一次模型前向（与生产同口径）
     embeddings = await agenerate_embeddings([question, hyde_doc + question])
     pool = rerank_config.candidate_pool
-    embedding_chunks = await search_by_vectors(
-        textbook, embeddings["dense"][0], embeddings["sparse"][0], None, limit=pool
+    embedding_chunks = await search_by_vectors_in_collection(
+        collection,
+        embeddings["dense"][0],
+        embeddings["sparse"][0],
+        limit=pool,
+        output_fields=_OUTPUT_FIELDS,
     )
-    hyde_chunks = await search_by_vectors(
-        textbook, embeddings["dense"][1], embeddings["sparse"][1], None, limit=pool
+    hyde_chunks = await search_by_vectors_in_collection(
+        collection,
+        embeddings["dense"][1],
+        embeddings["sparse"][1],
+        limit=pool,
+        output_fields=_OUTPUT_FIELDS,
     )
     merged = await rrf_merge(embedding_chunks, hyde_chunks)
     return await arerank_chunks_weighted(
@@ -110,11 +119,8 @@ async def _retrieve_deep(question: str, textbook: str) -> list[dict]:
     )
 
 
-def fetch_contexts(textbook: str, chunk_ids: list[str]) -> dict[str, str]:
+def fetch_contexts(collection: str, chunk_ids: list[str]) -> dict[str, str]:
     """按 chunk id 从 Milvus 取回正文；缺 id 时抛 ValueError（语料重灌可立即发现）。"""
-    collection = get_collection_by_name(textbook)
-    if not collection:
-        raise ValueError(f"教材未在 Milvus 注册: {textbook}")
     rows = milvus_client.get_client().query(
         collection_name=collection,
         filter=f"id in {json.dumps(chunk_ids, ensure_ascii=False)}",
@@ -123,7 +129,7 @@ def fetch_contexts(textbook: str, chunk_ids: list[str]) -> dict[str, str]:
     found = {str(row["id"]): str(row.get("text") or "") for row in rows}
     missing = [cid for cid in chunk_ids if cid not in found]
     if missing:
-        raise ValueError(f"{textbook}: {len(missing)} 个 chunk id 在库里查不到，例如 {missing[:2]}")
+        raise ValueError(f"{collection}: {len(missing)} 个 chunk id 在库里查不到，例如 {missing[:2]}")
     return found
 
 
@@ -170,9 +176,9 @@ def load_samples(config: str, key: str) -> dict[str, dict]:
     return {s["id"]: s for s in data["samples"]}
 
 
-async def _fill_one(item: dict, textbook: str, config: str, sem: asyncio.Semaphore, client) -> dict:
+async def _fill_one(item: dict, collection: str, config: str, sem: asyncio.Semaphore, client) -> dict:
     async with sem:
-        hits = await retrieve(item["question"], textbook, config)
+        hits = await retrieve(item["question"], collection, config)
         text = await answer(item["question"], [hit.text for hit in hits], client=client)
     return {"id": item["id"], "retrieved_chunk_ids": [hit.id for hit in hits], "response": text}
 
@@ -193,7 +199,7 @@ async def fill_responses(key: str, config: str, *, force: bool, concurrency: int
     sem = asyncio.Semaphore(concurrency)
     client = llm_facade.get_llm_client(enable_thinking=False)
     outcomes = await asyncio.gather(
-        *[_fill_one(q, dataset["textbook"], config, sem, client) for q in todo],
+        *[_fill_one(q, dataset["collection"], config, sem, client) for q in todo],
         return_exceptions=True,
     )
 

@@ -7,9 +7,9 @@ from typing import Annotated
 from langchain_core.tools import tool
 from langgraph.prebuilt import InjectedState
 
+from app.engine.assistant.search.store import list_chapters as _list_chapters
 from app.engine.core import logger
 from app.engine.core.safety import wrap_untrusted
-from app.engine.retrieval.store import list_chapters as _list_chapters
 
 
 @tool

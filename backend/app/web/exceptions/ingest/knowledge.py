@@ -50,6 +50,14 @@ class KnowledgeBaseBusy(KnowledgeError):
         super().__init__("知识库有正在进行的摄入任务，请等待完成")
 
 
+class DocumentDeleteFailed(KnowledgeError):
+    status_code = 503
+    code = "document_delete_failed"
+
+    def __init__(self) -> None:
+        super().__init__("删除资料失败，请稍后重试")
+
+
 class KnowledgeBaseQuotaExceeded(KnowledgeError):
     status_code = 409
     code = "knowledge_base_quota_exceeded"

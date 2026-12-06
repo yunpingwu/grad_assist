@@ -1,6 +1,7 @@
 """摄入域异常：知识库元数据与摄入任务/上传校验两组。"""
 
 from app.web.exceptions.ingest.knowledge import (
+    DocumentDeleteFailed,
     DocumentNotFound,
     DocumentQuotaExceeded,
     InvalidKnowledgeBaseName,
@@ -26,6 +27,7 @@ from app.web.exceptions.ingest.tasks import (
 )
 
 __all__ = [
+    "DocumentDeleteFailed",
     "DocumentNotFound",
     "DocumentQuotaExceeded",
     "EmptyFile",

@@ -13,6 +13,8 @@ from pathlib import Path
 from app.engine.infra import minio_client
 
 _KB_IMAGE_PREFIX = "kb"
+# 浏览器/模型可见的路由前缀，必须与 app/web/api/ingest/images.py 的 router prefix 一致
+_KB_IMAGE_URL_PREFIX = "/kb-images"
 # 允许代理展示的图片后缀；SVG 可携带脚本，不做直出
 _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff"}
 
@@ -20,6 +22,11 @@ _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".t
 def build_kb_image_key(kb_id: str, doc_id: str, filename: str) -> str:
     """知识库图片 object key：``kb/{kb_id}/{doc_id}/images/{文件名}``。"""
     return f"{_KB_IMAGE_PREFIX}/{kb_id}/{doc_id}/images/{filename}"
+
+
+def build_kb_image_url(kb_id: str, doc_id: str, filename: str) -> str:
+    """知识库图片的受保护 HTTP 路径；检索侧把它回绑到正文图标记，前端再补 API 源。"""
+    return f"{_KB_IMAGE_URL_PREFIX}/{kb_id}/{doc_id}/{filename}"
 
 
 def _file_sha1(path: Path) -> str:
@@ -57,6 +64,8 @@ def upload_kb_image(local_path: Path | str, kb_id: str, doc_id: str) -> dict[str
     return {
         "image_id": image_id,
         "object_key": object_key,
+        # 检索侧只认 url；object_key 仅用于 MinIO 运维与旧数据反推
+        "url": build_kb_image_url(kb_id, doc_id, filename),
         "filename": filename,
         "mime": mime,
     }

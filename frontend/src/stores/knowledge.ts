@@ -23,7 +23,8 @@ function nowIso(): string {
   return new Date().toISOString()
 }
 
-function mapRemote(info: KnowledgeBaseInfo): KnowledgeBase {
+/** 接口条目 → 前端 KB 对象；知识库列表页也用它映射分页结果 */
+export function toKnowledgeBase(info: KnowledgeBaseInfo): KnowledgeBase {
   return {
     id: info.id,
     name: info.name,
@@ -54,7 +55,9 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
   async function refresh(): Promise<void> {
     if (refreshPromise) return refreshPromise
     refreshPromise = (async () => {
-      bases.value = (await knowledgeApi.listKnowledgeBases()).map(mapRemote)
+      // 全局缓存保留全量（对话选库、详情 byId 都依赖它）；用户配额是 20，100 足够覆盖
+      const page = await knowledgeApi.listKnowledgeBases(1, 100)
+      bases.value = page.items.map(toKnowledgeBase)
     })().finally(() => {
       refreshPromise = null
     })
@@ -76,7 +79,7 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
   }
 
   async function create(name: string, description: string): Promise<KnowledgeBase> {
-    const kb = mapRemote(await knowledgeApi.createKnowledgeBase(name, description))
+    const kb = toKnowledgeBase(await knowledgeApi.createKnowledgeBase(name, description))
     bases.value = [kb, ...bases.value.filter((item) => item.id !== kb.id)]
     return kb
   }
@@ -87,7 +90,7 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
   }
 
   async function rename(id: string, name: string, description: string): Promise<void> {
-    const updated = mapRemote(await knowledgeApi.updateKnowledgeBase(id, { name, description }))
+    const updated = toKnowledgeBase(await knowledgeApi.updateKnowledgeBase(id, { name, description }))
     bases.value = bases.value.map((item) => (item.id === id ? updated : item))
   }
 

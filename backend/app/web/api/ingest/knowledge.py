@@ -7,7 +7,7 @@ ingest 路由。身份只认服务端 session（``get_current_user_id``，int）
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from starlette.responses import Response
 
 from app.web.core.dependencies import (
@@ -20,7 +20,11 @@ from app.web.schemas.requests.ingest import (
     KnowledgeBaseCreateRequest,
     KnowledgeBaseUpdateRequest,
 )
-from app.web.schemas.responses.ingest import KnowledgeBaseResponse, KnowledgeDocumentResponse
+from app.web.schemas.responses.ingest import (
+    KnowledgeBasePageResponse,
+    KnowledgeBaseResponse,
+    KnowledgeDocumentPageResponse,
+)
 from app.web.services.ingest import KnowledgeService
 
 router = APIRouter(prefix="/knowledge-bases", tags=["knowledge"])
@@ -32,15 +36,20 @@ def _base_response(data: dict) -> KnowledgeBaseResponse:
 
 @router.get(
     "",
-    summary="列出当前用户的知识库",
-    description="按更新时间倒序，带文档数与 chunk 总数；只返回当前用户自己的知识库",
-    response_model=list[KnowledgeBaseResponse],
+    summary="分页列出当前用户的知识库",
+    description="按更新时间倒序，默认每页 8 条；q 同时匹配名称与描述；只返回当前用户自己的知识库",
+    response_model=KnowledgeBasePageResponse,
 )
 async def list_bases(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=8, ge=1, le=100),
+    q: str = Query(default="", max_length=100),
     user_id: int = Depends(get_current_user_id),
     service: KnowledgeService = Depends(get_knowledge_service),
-) -> list[KnowledgeBaseResponse]:
-    return [_base_response(item) for item in await service.list_bases(user_id)]
+) -> KnowledgeBasePageResponse:
+    return KnowledgeBasePageResponse(
+        **await service.list_bases(user_id, page=page, page_size=page_size, query=q)
+    )
 
 
 @router.post(
@@ -79,19 +88,39 @@ async def get_base(
 
 @router.get(
     "/{kb_id}/documents",
-    summary="列出知识库文档",
-    description="只返回已成功入库的文档名与分块数；按更新时间倒序",
-    response_model=list[KnowledgeDocumentResponse],
+    summary="分页列出知识库文档",
+    description="只返回已成功入库的文档名与分块数；按更新时间倒序，默认每页 10 条",
+    response_model=KnowledgeDocumentPageResponse,
 )
 async def list_documents(
     kb_id: str,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=10, ge=1, le=100),
     user_id: int = Depends(get_current_user_id),
     service: KnowledgeService = Depends(get_knowledge_service),
-) -> list[KnowledgeDocumentResponse]:
-    return [
-        KnowledgeDocumentResponse(**item)
-        for item in await service.list_documents(user_id, kb_id)
-    ]
+) -> KnowledgeDocumentPageResponse:
+    return KnowledgeDocumentPageResponse(
+        **await service.list_documents(user_id, kb_id, page=page, page_size=page_size)
+    )
+
+
+@router.delete(
+    "/{kb_id}/documents/{doc_id}",
+    summary="删除知识库内的一份资料",
+    description="按 doc_id 先删 Milvus 向量，再删 PG 明细、重算文档数并清理 MinIO 资产；幂等",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+@limiter.limit(MUTATION_LIMIT)
+async def delete_document(
+    kb_id: str,
+    doc_id: str,
+    request: Request,
+    user_id: int = Depends(get_current_user_id),
+    service: KnowledgeService = Depends(get_knowledge_service),
+    _: None = Depends(verify_csrf),
+) -> Response:
+    await service.delete_document(user_id, kb_id, doc_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.patch(
